@@ -1,7 +1,7 @@
 """The live map stays optional: no MapLibre library, the panel still opens."""
 from types import SimpleNamespace
 
-from cabin.nav.live_map import LiveMap, frame_bounds, pinned_position, pins_geojson, route_geojson
+from cabin.nav.live_map import LiveMap, PositionPin, frame_bounds, pins_geojson, route_geojson
 
 
 def _engine():
@@ -45,14 +45,17 @@ def test_a_hot_pi_keeps_the_map_and_slows_it(monkeypatch):
     assert periods == [250, 33]
 
 
-def test_a_stopped_fix_stays_pinned_inside_satellite_wander():
-    held = (37.4419, -122.1430)
-    nudged = pinned_position(held, 37.44195, -122.14304, 0.0)
-    assert nudged == held
-    moved = pinned_position(held, 37.4435, -122.1430, 0.0)
-    assert moved != held
-    driving = pinned_position(held, 37.44195, -122.14304, 8.0)
-    assert driving == (37.44195, -122.14304)
+def test_pin_averages_a_stopped_car_and_follows_a_real_move():
+    pin = PositionPin()
+    pin.update(10.80050, 78.68690, 0.0, 40.0)              # a weak first lock, ~55 m north
+    for _ in range(20):
+        lat, lon = pin.update(10.80000, 78.68690, 0.0, 5.0)  # then good fixes at the true spot
+    assert abs(lat - 10.80000) < 0.00002
+    assert pin.update(10.80100, 78.68690, 0.0, 5.0)[0] < 10.8001   # one stray jump is ignored
+    pin.update(10.80100, 78.68690, 0.0, 5.0)
+    assert pin.update(10.80100, 78.68690, 0.0, 5.0)[0] == 10.80100  # three in a row is a move
+    assert pin.update(10.80300, 78.68690, 8.0)[0] == 10.80300       # driving is never held
+
 
 
 def test_route_line_is_lon_lat_and_thinned():
@@ -99,3 +102,12 @@ def test_pins_skip_the_car_and_a_single_spot_has_no_box():
     assert frame_bounds([(37.7, -122.4)]) is None
     south, west, north, east = frame_bounds([(37.7, -122.4), (37.8, -122.3)])
     assert south < 37.7 and north > 37.8 and west < -122.4 and east > -122.3
+
+
+def test_simplify_keeps_corners():
+    from cabin.services.maps import simplify
+    leg1 = [(10.80 + i * 1e-4, 78.68) for i in range(300)]          # north 3.3 km
+    leg2 = [(leg1[-1][0], 78.68 + i * 1e-4) for i in range(1, 300)]  # then east
+    out = simplify(leg1 + leg2, 50)
+    assert len(out) <= 50
+    assert leg1[-1] in out                                            # the turn survives

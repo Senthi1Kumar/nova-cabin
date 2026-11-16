@@ -248,3 +248,8 @@ int nova_map_failed(nova_map_t *n, char *why, size_t cap)
     if (!n || !n->worker) return 1;
     return dos_mapw_failed(n->worker, why, cap) ? 1 : 0;
 }
+
+void nova_map_prefetch(nova_map_t *n, const char *geometry_json, double min_zoom, double max_zoom)
+{
+    if (n && n->worker && geometry_json) dos_mapw_prefetch(n->worker, geometry_json, min_zoom, max_zoom);
+}

@@ -10,6 +10,7 @@ import ctypes
 import logging
 import math
 import os
+import threading
 from pathlib import Path
 
 from PySide6.QtCore import QRectF, QSize, QTimer
@@ -19,8 +20,12 @@ from PySide6.QtQuick import QQuickImageProvider, QQuickPaintedItem
 
 log = logging.getLogger("nav.map")
 
-_PIN_M = 30.0
+_PIN_M = 60.0
+_MOVE_FIXES = 3
 HOT_PERIOD_MS = 250
+PREWARM_PERIOD_MS = 500
+PREWARM_S = 30.0
+PREFETCH_ZOOM = (12.0, 16.0)       # the follow camera sits at 16
 _PIN_SPEED_MPS = 1.0
 
 def _meters(lat1: float, lon1: float, lat2: float, lon2: float) -> float:
@@ -30,11 +35,32 @@ def _meters(lat1: float, lon1: float, lat2: float, lon2: float) -> float:
     return 2 * 6_371_000.0 * math.asin(math.sqrt(h))
 
 
-def pinned_position(held: tuple[float, float] | None, lat: float, lon: float, speed_mps: float) -> tuple[float, float]:
-    """Hold a stopped fix. A weak satellite lock wanders less than this and must not slide the puck."""
-    if held is not None and speed_mps < _PIN_SPEED_MPS and _meters(held[0], held[1], lat, lon) < _PIN_M:
-        return held
-    return (lat, lon)
+class PositionPin:
+    """Where to draw a stopped car. A weak lock wanders tens of metres, and its first fix can be a street off.
+
+    While stopped, the pin is the accuracy-weighted mean of every fix, so it settles on the true spot the longer
+    the car stands. Moving (by speed, or ``_MOVE_FIXES`` fixes in a row more than ``_PIN_M`` away) resets it.
+    """
+
+    def __init__(self) -> None:
+        self._sum = [0.0, 0.0, 0.0]          # weighted lat, lon, total weight
+        self._away = 0
+
+    def update(self, lat: float, lon: float, speed_mps: float, accuracy_m: float | None = None) -> tuple[float, float]:
+        w = 1.0 / max(accuracy_m or 10.0, 2.0) ** 2
+        if speed_mps >= _PIN_SPEED_MPS or not self._sum[2]:
+            return self._reset(lat, lon, w)
+        held = (self._sum[0] / self._sum[2], self._sum[1] / self._sum[2])
+        if _meters(held[0], held[1], lat, lon) > _PIN_M:
+            self._away += 1
+            return self._reset(lat, lon, w) if self._away >= _MOVE_FIXES else held
+        self._away = 0
+        self._sum = [self._sum[0] + lat * w, self._sum[1] + lon * w, self._sum[2] + w]
+        return (self._sum[0] / self._sum[2], self._sum[1] / self._sum[2])
+
+    def _reset(self, lat: float, lon: float, w: float) -> tuple[float, float]:
+        self._sum, self._away = [lat * w, lon * w, w], 0
+        return (lat, lon)
 
 _EMPTY = '{"type":"FeatureCollection","features":[]}'
 _HERE = {"name": "Current location", "eta": "—", "duration": "—", "distance": "—", "arrival": "—"}
@@ -85,6 +111,7 @@ def load_library():
                           ctypes.c_double, ctypes.c_double, ctypes.c_double]),
         ("nova_map_camera", [ctypes.c_void_p, ctypes.c_double, ctypes.c_double,
                              ctypes.c_double, ctypes.c_double]),
+        ("nova_map_prefetch", [ctypes.c_void_p, ctypes.c_char_p, ctypes.c_double, ctypes.c_double]),
     ):
         fn = getattr(lib, name, None)
         if fn is not None:
@@ -110,11 +137,8 @@ def route_geojson(points, limit: int = 400) -> str:
             lat, lon = point[0], point[1]
         coords.append((float(lon), float(lat)))
     if len(coords) > limit:
-        step = max(1, len(coords) // limit)
-        kept = coords[::step]
-        if kept[-1] != coords[-1]:
-            kept.append(coords[-1])
-        coords = kept
+        from cabin.services.maps import simplify
+        coords = [(lon, lat) for lat, lon in simplify([(lat, lon) for lon, lat in coords], limit)]
     if len(coords) < 2:
         return _EMPTY
     body = ",".join(f"[{lon:.6f},{lat:.6f}]" for lon, lat in coords)
@@ -185,8 +209,10 @@ class LiveMap:
         self._preview_route: list = []
         self._nav_route: list = []
         self._fix: dict | None = None
-        self._pinned: tuple[float, float] | None = None
+        self._pin = PositionPin()
         self._warned = False
+        self._warmed = False
+        self._prefetched = ""
         _session = self
         if _provider is not None:
             _provider.session = self
@@ -251,14 +277,33 @@ class LiveMap:
     def on_gps(self, fix) -> None:
         if not isinstance(fix, dict) or "lat" not in fix or "lon" not in fix:
             return
-        lat, lon = pinned_position(self._pinned, float(fix["lat"]), float(fix["lon"]),
-                                   float(fix.get("speed_mps") or 0.0))
-        self._pinned = (lat, lon)
+        lat, lon = self._pin.update(float(fix["lat"]), float(fix["lon"]), float(fix.get("speed_mps") or 0.0),
+                                    fix.get("accuracy_m"))
         self._fix = {**fix, "lat": lat, "lon": lon}
+        if not self._warmed:
+            self._warmed = True
+            self.prewarm()
         if self._map and self._lib:
             self._lib.nova_map_set_car(self._map, lat, lon, float(fix.get("heading") or 0.0))
         if self._shown or self._preview:
             self._apply_pace()
+
+    def prewarm(self, seconds: float = PREWARM_S) -> None:
+        """Load the style, sprites, fonts and nearby tiles off screen, so the first open is not a cold start."""
+        cfg = getattr(self.engine, "cfg", None)
+        if cfg is not None and hasattr(cfg, "flag") and not cfg.flag("MAP_PREWARM", True):
+            return
+        if self._map or load_library() is None or not self._ensure():
+            return
+        self._lib.nova_map_set_period(self._map, PREWARM_PERIOD_MS)
+        lib, handle = self._lib, self._map
+
+        def settle() -> None:
+            if self._map is handle and not self._rendering():
+                lib.nova_map_set_period(handle, 0)
+        timer = threading.Timer(seconds, settle)
+        timer.daemon = True
+        timer.start()
 
     def clear(self) -> None:
         """Forget the last route and pins so the next trip never shows an old line."""
@@ -394,11 +439,23 @@ class LiveMap:
         if not self._map or not self._lib:
             return
         points = self._line()
-        self._lib.nova_map_set_route(self._map, route_geojson(points).encode())
+        line = route_geojson(points)
+        self._lib.nova_map_set_route(self._map, line.encode())
+        self._prefetch(line)
         pins = self._fn("nova_map_set_pins")
         if pins is not None:
             pins(self._map, pins_geojson([] if self._follow_only else self._pins).encode())
         self._lib.nova_map_follow(self._map, 1, 1 if (len(points) >= 2 and self._heading_up()) else 0, 16.0, 0.0, 0.0, 400.0)
+
+    def _prefetch(self, line_geojson: str) -> None:
+        """Fetch the route's tiles while the network is idle; the drive then reads them from disk."""
+        fn = self._fn("nova_map_prefetch")
+        start = line_geojson.find('"geometry":')
+        if fn is None or start < 0 or line_geojson == self._prefetched:
+            return
+        self._prefetched = line_geojson
+        geometry = line_geojson[start + len('"geometry":'):line_geojson.rindex("}]}")]
+        fn(self._map, geometry.encode(), PREFETCH_ZOOM[0], PREFETCH_ZOOM[1])
 
     def _frame_preview(self) -> None:
         if not self._map or not self._lib:

@@ -85,12 +85,41 @@ def encode_polyline(coords: list[tuple[float, float]], precision: int = 5) -> st
     return "".join(out)
 
 
+def _off_line_m(p, a, b) -> float:
+    """Distance in metres from p to segment a–b, on a local flat projection (fine at route scale)."""
+    k = math.cos(math.radians(a[0]))
+    ax, ay, bx, by, px, py = a[1] * k, a[0], b[1] * k, b[0], p[1] * k, p[0]
+    dx, dy = bx - ax, by - ay
+    t = 0.0 if dx == dy == 0 else max(0.0, min(1.0, ((px - ax) * dx + (py - ay) * dy) / (dx * dx + dy * dy)))
+    return math.hypot(px - ax - t * dx, py - ay - t * dy) * 111_320.0
+
+
+def _rdp(coords: list[tuple[float, float]], tol_m: float) -> list[tuple[float, float]]:
+    keep = [False] * len(coords)
+    keep[0] = keep[-1] = True
+    stack = [(0, len(coords) - 1)]
+    while stack:
+        i, j = stack.pop()
+        far, at = 0.0, -1
+        for k in range(i + 1, j):
+            d = _off_line_m(coords[k], coords[i], coords[j])
+            if d > far:
+                far, at = d, k
+        if at >= 0 and far > tol_m:
+            keep[at] = True
+            stack += [(i, at), (at, j)]
+    return [c for c, k in zip(coords, keep) if k]
+
+
 def simplify(coords: list[tuple[float, float]], max_pts: int = 120) -> list[tuple[float, float]]:
+    """At most ``max_pts`` points that keep the corners (Douglas-Peucker, tolerance raised until it fits)."""
     if len(coords) <= max_pts:
         return coords
-    step = len(coords) / max_pts
-    out = [coords[int(i * step)] for i in range(max_pts)]
-    out.append(coords[-1])
+    tol = 2.0
+    out = _rdp(coords, tol)
+    while len(out) > max_pts:
+        tol *= 1.6
+        out = _rdp(coords, tol)
     return out
 
 
@@ -220,11 +249,11 @@ class Maps:
         if self.use_mapbox:
             try:
                 r = await self.http.get(
-                    f"https://api.mapbox.com/directions/v5/mapbox/driving/{a[1]},{a[0]};{b[1]},{b[0]}",
-                    params={"geometries": "polyline", "overview": "simplified", "access_token": self.mapbox})
+                    f"https://api.mapbox.com/directions/v5/mapbox/driving-traffic/{a[1]},{a[0]};{b[1]},{b[0]}",
+                    params={"geometries": "polyline6", "overview": "full", "access_token": self.mapbox})
                 r.raise_for_status()
                 rt = r.json()["routes"][0]
-                return Route(rt["distance"], rt["duration"], decode_polyline(rt["geometry"]))
+                return Route(rt["distance"], rt["duration"], decode_polyline(rt["geometry"], 6))
             except Exception as e:                                   # noqa: BLE001
                 log.warning("mapbox directions failed: %s", e)
         r = await self.http.get(f"https://router.project-osrm.org/route/v1/driving/{a[1]},{a[0]};{b[1]},{b[0]}",
