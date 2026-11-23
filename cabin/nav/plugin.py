@@ -48,6 +48,13 @@ def install(engine) -> None:
         handlers["nav_end"] = nav_end
     feed = GpsFeed(engine.cfg, engine.vehicle, engine.emit, spec=spec or "auto")
     engine.gps = feed
+
+    async def gps_toggle(payload):
+        await feed.set_enabled(not feed.enabled if "enabled" not in payload else bool(payload["enabled"]))
+        engine.emit("toast", "GPS on - searching for a fix" if feed.enabled else "GPS off - simulated position")
+
+    if handlers is not None:
+        handlers["gps_toggle"] = gps_toggle
     engine.nav = SimpleNamespace(gps=feed, agent=agent)
     tools = getattr(engine, "tools", None)
     if tools is not None:

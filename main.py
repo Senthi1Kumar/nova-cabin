@@ -31,6 +31,7 @@ from cabin.controller import AssistantController
 from cabin.icons import IconProvider
 from cabin.lipsync import LipSyncDriver
 from cabin.nav.live_map import NovaMapProvider
+from cabin.pipeline.logs import route_pipecat_logging
 from cabin.services.face_preview import FacePreviewProvider
 from cabin.sim import TOUR, demo_card
 from cabin.telemetry.qt import make as make_diagnostics
@@ -125,9 +126,11 @@ def main() -> int:
     cfg = Settings.load(Path(args.env) if args.env else None)
     logging.basicConfig(level=getattr(logging, cfg.get("LOG_LEVEL", "INFO").upper(), logging.INFO),
                         format="%(asctime)s %(levelname)-7s %(name)-8s %(message)s", datefmt="%H:%M:%S")
-    for noisy in ("httpx", "httpcore", "websockets"):
+    for noisy in ("httpx", "httpcore", "websockets", "twilio", "stripe"):
         logging.getLogger(noisy).setLevel(logging.WARNING)
+    route_pipecat_logging(cfg)
     telemetry.install_logging(cfg)
+    telemetry.otel.setup_tracing(cfg)
 
     os.environ.setdefault("QT_QUICK_CONTROLS_STYLE", "Basic")
     use_local_display(cfg)

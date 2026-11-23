@@ -237,3 +237,125 @@ def test_lost_fix_keeps_the_puck_in_place(tmp_path):
     feed._to_sim()
     assert (v.lat, v.lon) == (10.91, 78.70)
     assert v.fix_state == "last"
+
+
+async def _spin(n=60):
+    for _ in range(n):
+        await asyncio.sleep(0)
+
+
+def _fix_opener(tried):
+    from driveos.nav.gps import GpsFix
+
+    async def opener(spec):
+        tried.append(spec)
+
+        async def one():
+            yield GpsFix(10.8, 78.7, 0.0, None)
+            await asyncio.sleep(3600)
+        return "gpsd", one()
+    return opener
+
+
+@arun
+async def test_turning_gps_off_goes_to_sim_cancels_sources_and_does_not_retry():
+    tried, events, v = [], [], vehicle()
+    feed = GpsFeed(Settings({}), v, lambda k, p: events.append((k, p)), spec="gpsd", opener=_fix_opener(tried))
+    feed.start()
+    await _spin()
+    assert v.fix_state == "fix" and (v.lat, v.lon) == (10.8, 78.7)
+    await feed.set_enabled(False)
+    assert v.fix_state == "sim" and (v.lat, v.lon) == (37.0, -122.0)
+    gps = [p for k, p in events if k == "gps"][-1]
+    assert gps["enabled"] is False and gps["badge"] == "GPS off - simulated position"
+    assert all(t.done() for t in [feed._cons] if t) and feed._tasks == []
+    await _spin()
+    assert tried == ["gpsd"]
+
+
+@arun
+async def test_turning_gps_on_restarts_the_sources():
+    tried, v = [], vehicle()
+    feed = GpsFeed(Settings({}), v, lambda *_a: None, spec="gpsd", opener=_fix_opener(tried))
+    feed.start()
+    await _spin()
+    await feed.set_enabled(False)
+    await feed.set_enabled(True)
+    assert v.fix_state == "no_fix"
+    await _spin()
+    assert v.fix_state == "fix" and tried == ["gpsd", "gpsd"]
+    await feed.stop()
+
+
+@arun
+async def test_gps_choice_persists_across_feeds():
+    tried, v = [], vehicle()
+    feed = GpsFeed(Settings({}), v, lambda *_a: None, spec="gpsd", opener=_fix_opener(tried))
+    feed.start()
+    await feed.set_enabled(False)
+    again = GpsFeed(Settings({}), vehicle(), lambda *_a: None, spec="gpsd", opener=_fix_opener(tried))
+    assert again.enabled is False
+    again.start()
+    await _spin()
+    assert again.vehicle.fix_state == "sim" and tried == []
+    await again.set_enabled(True)
+    third = GpsFeed(Settings({}), vehicle(), lambda *_a: None, spec="gpsd", opener=_fix_opener(tried))
+    assert third.enabled is True
+    await again.stop()
+
+
+@arun
+async def test_sim_spec_ignores_the_toggle():
+    v = vehicle()
+    feed = GpsFeed(Settings({}), v, lambda *_a: None, spec="sim")
+    feed.start()
+    await feed.set_enabled(False)
+    await feed.set_enabled(True)
+    assert v.fix_state == "sim"
+    assert not (feed._pref.exists())
+
+
+@arun
+async def test_auto_stays_on_gpsd_when_it_is_up_but_has_no_fix():
+    clock, tried, v = FakeClock(), [], vehicle()
+
+    async def opener(spec):
+        tried.append(spec)
+
+        async def silent():
+            while True:
+                await asyncio.sleep(3600)
+                yield False
+        return "gpsd", silent()
+
+    feed = GpsFeed(Settings({"GPS_FIX_TIMEOUT_S": "30"}), v, lambda *_a: None, spec="auto", opener=opener,
+                   clock=clock, sleep=clock.sleep)
+    feed.start()
+    await _spin(600)
+    assert clock.t > 60
+    assert v.fix_state == "sim"
+    await feed.stop()
+    assert set(tried) == {"gpsd"}
+
+
+@arun
+async def test_auto_tries_serial_when_gpsd_is_unreachable():
+    tried, v = [], vehicle()
+
+    async def opener(spec):
+        tried.append(spec)
+        if spec == "gpsd":
+            raise ConnectionRefusedError("no gpsd")
+        return "GPS ttyUSB0", _one_fix()
+
+    feed = GpsFeed(Settings({}), v, lambda *_a: None, spec="auto", opener=opener)
+    feed.start()
+    await _spin()
+    await feed.stop()
+    assert tried[:2] == ["gpsd", "serial:/dev/ttyUSB0@9600"]
+
+
+async def _one_fix():
+    from driveos.nav.gps import GpsFix
+    yield GpsFix(10.8, 78.7, 0.0, None)
+    await asyncio.sleep(3600)

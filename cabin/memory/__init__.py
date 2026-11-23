@@ -14,6 +14,7 @@ from .store import DEFAULT_BUDGET_TOKENS, Session, SessionStore
 log = logging.getLogger("memory")
 
 MINE_EVERY_TURNS = 10
+ERROR_REPLY = "(error)"     # assistant placeholder the engine stores when a turn fails
 RESUME_WINDOW_S = 4 * 3600
 SUMMARY_TIMEOUT_S = 6.0
 _SUMMARY_SYSTEM = ("Summarise this earlier part of a driver's conversation with an in-car assistant in under "
@@ -125,6 +126,8 @@ class Memory:
             rows: list[dict] = []
             for m in msgs[start_idx:]:
                 role = m.get("role")
+                if role == "assistant" and m.get("content") == ERROR_REPLY and not m.get("tool_calls"):
+                    continue                    # a failed turn keeps the driver's words, not the failure marker
                 if role == "tool" and rows:
                     rows[-1]["tool_results"].append({"id": m.get("tool_call_id"), "content": m.get("content")})
                 elif role in ("user", "assistant"):

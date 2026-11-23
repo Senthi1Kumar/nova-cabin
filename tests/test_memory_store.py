@@ -2,11 +2,9 @@ import asyncio
 import json
 import time
 from pathlib import Path
-from types import SimpleNamespace
 
-from cabin.brain import Planner
-from cabin.config import Settings
-from cabin.engine import Engine
+from respond_rig import ScriptedLLM, run
+
 from cabin.memory import Memory
 from cabin.memory.store import SessionStore
 
@@ -191,74 +189,60 @@ class _LLM:
     label, model = "fake", "fake"
 
     def __init__(self, text="Done."):
-        self.text, self.hang = text, False
+        self.text = text
 
     async def stream(self, messages, tools=None):
-        if self.hang:
-            await asyncio.sleep(30)
         yield "text", self.text
 
 
-def _engine(tmp_path, llm, budget=3500):
-    cfg = Settings.load(ROOT / "tests" / "empty.env")
-    eng = Engine(cfg, lambda k, v: None, tmp_path / "cache", sim=True)
-    eng.messages, eng.llm = [], llm
-    eng.tools = SimpleNamespace(schemas=[], captions={}, run=None)
-    eng.planner = Planner(eng)
-    eng.spoken = []
-
-    async def speak(q):
-        while (s := await q.get()) is not None:
-            eng.spoken.append(s)
-            eng._spoken += s
-    eng._speak_loop = speak
+def _engine(brain, tmp_path, text="Done.", budget=3500, hang=False):
+    """A turn-driving engine on the pipeline kind under test, with the real memory plugin over a scripted model."""
+    script = [("hang",)] if hang else [("text", text)]
+    rig = brain(llm=ScriptedLLM(script), planner=True)
+    eng = rig.eng
     eng.memory = Memory(eng, tmp_path / "m.db", driver_id="d", budget_tokens=budget)
-    return eng
+    return rig, eng
 
 
-def test_engine_turn_is_recorded_without_awaiting_the_writer(tmp_path):
-    eng = _engine(tmp_path, _LLM("Hello there."))
+def test_engine_turn_is_recorded_without_awaiting_the_writer(brain, tmp_path):
+    rig, eng = _engine(brain, tmp_path, "Hello there.")
 
     async def go():
-        await eng._respond("good morning")
+        await rig.turn("good morning", entry="respond")
         await eng.memory.flush()
-    asyncio.run(go())
+    run(go())
     msgs = eng.memory.store.load_messages(eng.memory.session.id)
     assert [m["role"] for m in msgs] == ["user", "assistant"] and msgs[1]["content"] == "Hello there."
 
 
-def test_cancelled_turn_is_recorded_with_interrupted_note(tmp_path):
-    llm = _LLM()
-    llm.hang = True
-    eng = _engine(tmp_path, llm)
+def test_cancelled_turn_is_recorded_with_interrupted_note(brain, tmp_path):
+    rig, eng = _engine(brain, tmp_path, hang=True)
 
     async def go():
-        t = asyncio.create_task(eng._respond("tell me a story"))
-        await asyncio.sleep(0.2)
-        t.cancel()
-        try:
-            await t
-        except asyncio.CancelledError:
-            pass
+        await rig.ready()
+        eng._turn = t = asyncio.create_task(eng._respond("tell me a story"))
+        await asyncio.sleep(0.3)
+        await eng._cancel_turn()
+        await asyncio.gather(t, return_exceptions=True)
         await eng.memory.flush()
-    asyncio.run(go())
+    run(go())
     msgs = eng.memory.store.load_messages(eng.memory.session.id)
     assert msgs[0]["content"] == "tell me a story"
     assert "interrupted by the driver" in msgs[-1]["content"]
 
 
-def test_turn_after_background_compaction_is_recorded(tmp_path):
-    eng = _engine(tmp_path, _LLM("A short summary."), budget=300)
+def test_turn_after_background_compaction_is_recorded(brain, tmp_path):
+    rig, eng = _engine(brain, tmp_path, "A short summary.", budget=300)
 
     async def go():
         for i in range(10):
-            await eng._respond(f"question {i} " + "w" * 200)
+            await rig.turn(f"question {i} " + "w" * 200, entry="respond")
             await eng.memory.flush()
             if eng.memory._compacting:
                 await eng.memory._compacting
-        await eng._respond("final question")
+        await rig.turn("final question", entry="respond")
         await eng.memory.flush()
-    asyncio.run(go())
+    run(go())
     assert any("Summary of the earlier conversation" in x for x in eng.system_extra)
     assert len(eng.messages) < 21
     store, sid = eng.memory.store, eng.memory.session.id

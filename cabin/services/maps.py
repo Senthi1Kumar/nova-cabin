@@ -14,10 +14,12 @@ import io
 import logging
 import math
 from dataclasses import dataclass, field
+from functools import lru_cache
 from pathlib import Path
 from urllib.parse import quote
 
 import httpx
+import numpy as np
 
 from ..config import Settings
 
@@ -85,42 +87,56 @@ def encode_polyline(coords: list[tuple[float, float]], precision: int = 5) -> st
     return "".join(out)
 
 
-def _off_line_m(p, a, b) -> float:
-    """Distance in metres from p to segment a–b, on a local flat projection (fine at route scale)."""
-    k = math.cos(math.radians(a[0]))
-    ax, ay, bx, by, px, py = a[1] * k, a[0], b[1] * k, b[0], p[1] * k, p[0]
-    dx, dy = bx - ax, by - ay
-    t = 0.0 if dx == dy == 0 else max(0.0, min(1.0, ((px - ax) * dx + (py - ay) * dy) / (dx * dx + dy * dy)))
-    return math.hypot(px - ax - t * dx, py - ay - t * dy) * 111_320.0
+_SIG_FLOOR_M = 0.5            # a point this close to the line is never drawn, so the split stops there
 
 
-def _rdp(coords: list[tuple[float, float]], tol_m: float) -> list[tuple[float, float]]:
-    keep = [False] * len(coords)
-    keep[0] = keep[-1] = True
-    stack = [(0, len(coords) - 1)]
+def _significance(pts: tuple[tuple[float, float], ...]) -> np.ndarray:
+    """Douglas-Peucker significance per point: the largest tolerance (metres) at which it is still kept.
+
+    One pass builds the whole split tree, with each split's distances computed by numpy. A point's value is
+    capped by its parent's, so keeping every point above a tolerance ``t`` gives exactly what Douglas-Peucker
+    keeps at ``t``."""
+    a = np.asarray(pts, dtype=np.float64)
+    lat, lon = a[:, 0], a[:, 1]
+    sig = np.zeros(len(a))
+    sig[0] = sig[-1] = np.inf
+    stack = [(0, len(a) - 1, np.inf)]
     while stack:
-        i, j = stack.pop()
-        far, at = 0.0, -1
-        for k in range(i + 1, j):
-            d = _off_line_m(coords[k], coords[i], coords[j])
-            if d > far:
-                far, at = d, k
-        if at >= 0 and far > tol_m:
-            keep[at] = True
-            stack += [(i, at), (at, j)]
-    return [c for c, k in zip(coords, keep) if k]
+        i, j, cap = stack.pop()
+        if j - i < 2:
+            continue
+        k = math.cos(math.radians(lat[i]))
+        ax, ay, bx, by = lon[i] * k, lat[i], lon[j] * k, lat[j]
+        px, py = lon[i + 1:j] * k, lat[i + 1:j]
+        dx, dy = bx - ax, by - ay
+        den = dx * dx + dy * dy
+        t = np.zeros_like(px) if den == 0 else np.clip(((px - ax) * dx + (py - ay) * dy) / den, 0.0, 1.0)
+        d = np.hypot(px - ax - t * dx, py - ay - t * dy) * 111_320.0
+        m = int(np.argmax(d))
+        far = float(d[m])
+        if far <= _SIG_FLOOR_M:
+            continue
+        at, s = i + 1 + m, min(far, cap)
+        sig[at] = s
+        stack += [(i, at, s), (at, j, s)]
+    return sig
+
+
+@lru_cache(maxsize=8)
+def _significance_cached(pts: tuple[tuple[float, float], ...]) -> np.ndarray:
+    return _significance(pts)
 
 
 def simplify(coords: list[tuple[float, float]], max_pts: int = 120) -> list[tuple[float, float]]:
-    """At most ``max_pts`` points that keep the corners (Douglas-Peucker, tolerance raised until it fits)."""
+    """At most ``max_pts`` points that keep the corners: the most significant Douglas-Peucker points, in order.
+
+    The split tree is computed once per route and cached, so asking again for another size costs a sort."""
     if len(coords) <= max_pts:
         return coords
-    tol = 2.0
-    out = _rdp(coords, tol)
-    while len(out) > max_pts:
-        tol *= 1.6
-        out = _rdp(coords, tol)
-    return out
+    sig = _significance_cached(tuple((float(p[0]), float(p[1])) for p in coords))
+    keep = np.argsort(-sig, kind="stable")[:max_pts]
+    keep = keep[sig[keep] > 0]
+    return [coords[i] for i in np.sort(keep)]
 
 
 def point_along(coords: list[tuple[float, float]], frac: float) -> tuple[float, float]:
@@ -133,6 +149,10 @@ def point_along(coords: list[tuple[float, float]], frac: float) -> tuple[float, 
             return (a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t)
         acc += d
     return coords[-1] if total else coords[0]
+
+
+class NoRoute(Exception):
+    """Neither router has a road route, e.g. across an ocean."""
 
 
 # ── service ───────────────────────────────────────────────────────
@@ -182,6 +202,39 @@ class Maps:
         if errors:
             log.warning("place search failed: %s", errors)
         return []
+
+    async def reverse(self, lat: float, lon: float) -> dict:
+        """Where a coordinate is: {"name", "city", "region", "country"}; empty strings when unknown."""
+        key = (round(lat, 3), round(lon, 3))
+        cache = self.__dict__.setdefault("_rev", {})
+        if key in cache:
+            return cache[key]
+        out = {"name": "", "city": "", "region": "", "country": ""}
+        try:
+            if self.use_mapbox:
+                r = await self.http.get("https://api.mapbox.com/search/geocode/v6/reverse",
+                                        params={"longitude": lon, "latitude": lat, "limit": 1,
+                                                "access_token": self.mapbox})
+                r.raise_for_status()
+                ctx = (r.json().get("features") or [{}])[0].get("properties", {}).get("context", {})
+                out = {"city": (ctx.get("place") or ctx.get("locality") or ctx.get("district") or {}).get("name", ""),
+                       "region": ctx.get("region", {}).get("name", ""),
+                       "country": ctx.get("country", {}).get("name", ""),
+                       "name": (ctx.get("neighborhood") or ctx.get("locality") or {}).get("name", "")}
+            else:
+                r = await self.http.get("https://nominatim.openstreetmap.org/reverse",
+                                        params={"lat": lat, "lon": lon, "format": "jsonv2", "zoom": 12},
+                                        headers={"User-Agent": UA})
+                r.raise_for_status()
+                a = r.json().get("address", {})
+                out = {"city": a.get("city") or a.get("town") or a.get("village") or a.get("county", ""),
+                       "region": a.get("state", ""), "country": a.get("country", ""),
+                       "name": a.get("suburb") or a.get("neighbourhood", "")}
+        except Exception as e:                                       # noqa: BLE001
+            log.warning("reverse geocode failed: %s", e)
+            return out
+        cache[key] = out
+        return out
 
     async def geocode(self, query: str, near: tuple[float, float]) -> Place | None:
         r = await self.search(query, near, 1)
@@ -250,7 +303,8 @@ class Maps:
             try:
                 r = await self.http.get(
                     f"https://api.mapbox.com/directions/v5/mapbox/driving-traffic/{a[1]},{a[0]};{b[1]},{b[0]}",
-                    params={"geometries": "polyline6", "overview": "full", "access_token": self.mapbox})
+                    params={"geometries": "polyline6", "overview": "full", "radiuses": "unlimited;unlimited",
+                            "access_token": self.mapbox})
                 r.raise_for_status()
                 rt = r.json()["routes"][0]
                 return Route(rt["distance"], rt["duration"], decode_polyline(rt["geometry"], 6))
@@ -259,6 +313,8 @@ class Maps:
         r = await self.http.get(f"https://router.project-osrm.org/route/v1/driving/{a[1]},{a[0]};{b[1]},{b[0]}",
                                 params={"overview": "simplified", "geometries": "polyline"},
                                 headers={"User-Agent": UA})
+        if r.status_code in (400, 404, 422) or not r.json().get("routes"):
+            raise NoRoute("there is no driving route between here and there")
         r.raise_for_status()
         rt = r.json()["routes"][0]
         return Route(rt["distance"], rt["duration"], decode_polyline(rt["geometry"]))

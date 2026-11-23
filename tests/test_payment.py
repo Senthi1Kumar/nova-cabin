@@ -138,7 +138,7 @@ async def test_list_cards_tool_and_registration(home):
     result, card, nav = await eng.tools.methods["pay_list_cards"]()
     assert [c["last4"] for c in result["cards"]] == ["4242", "5555"]
     assert card["kind"] == "wallet" and nav is None
-    assert set(eng.action_handlers) == {"approve_voice", "approve_face", "swap_card", "cancel"}
+    assert set(eng.action_handlers) == {"approve_voice", "approve_face", "swap_card", "cancel", "drive_there"}
 
 
 @arun
@@ -172,7 +172,7 @@ async def test_voice_accept_captures_and_writes_ledger(home):
     await pay.begin(cart(4.0))
     assert await pay.intercept("approve") is True
     await wait_task(pay)
-    assert pay.co is None and not eng.system_extra
+    assert pay.co is None and not any("waiting for the driver's approval" in s for s in eng.system_extra)
     assert eng.cards()[-1]["kind"] == "receipt"
     entries = pay.ledger.entries()
     assert [e.kind for e in entries] == ["authorised", "captured"]
@@ -216,7 +216,7 @@ async def test_rejected_returns_to_review_then_locks(home):
     for _ in range(2):
         await pay.intercept("approve")
         await wait_task(pay)
-    assert pay.co is None and not eng.system_extra
+    assert pay.co is None and not any("waiting for the driver's approval" in s for s in eng.system_extra)
     assert any("Too many" in s for s in eng.spoken)
 
 
@@ -233,9 +233,12 @@ async def test_otp_step_up_with_spoken_digits(home):
     assert len(code) == 6
     wrong = "".join(str((int(d) + 1) % 10) for d in code)
     assert await pay.intercept(" ".join(wrong)) is True
+    assert pay.co.confirming and pay.co.otp.attempts_left == 3       # read back first: no attempt used yet
+    assert any("I heard" in t for t in eng.spoken)
+    assert await pay.intercept("yes") is True
     assert pay.co.stage == "otp" and pay.co.otp.attempts_left == 2
-    assert await pay.intercept("12") is True            # partial: re-prompt, no attempt used
-    assert pay.co.otp.attempts_left == 2
+    assert await pay.intercept("12") is True            # partial: kept, no attempt used
+    assert pay.co.heard == "12" and pay.co.otp.attempts_left == 2
     assert await pay.intercept("what's the weather") is True   # nothing reaches the model while a code is awaited
     assert pay.co.stage == "otp" and pay.co.otp.attempts_left == 2
     mis = {"0": "o", "1": "won", "2": "do", "3": "tree", "4": "for", "5": "fire", "6": "sick",
@@ -245,6 +248,8 @@ async def test_otp_step_up_with_spoken_digits(home):
     words = {"0": "zero", "1": "one", "2": "two", "3": "three", "4": "four", "5": "five", "6": "six",
              "7": "seven", "8": "eight", "9": "nine"}
     assert await pay.intercept(" ".join(words[d] for d in code)) is True
+    assert pay.co.confirming and pay.co.heard == code
+    assert await pay.intercept("yes") is True
     await wait_task(pay)
     assert pay.co is None
     assert pay.ledger.entries()[-1].kind == "captured"
@@ -260,6 +265,7 @@ async def test_otp_lockout_declines(home):
     wrong = "".join(str((int(d) + 1) % 10) for d in code)
     for _ in range(3):
         await pay.intercept(wrong)
+        await pay.intercept("yes")
     await wait_task(pay)
     assert pay.co is not None and pay.co.attempts == 1 and pay.ledger.entries() == []
 
@@ -292,7 +298,7 @@ async def test_cancel_phrase_and_action(home):
     eng, pay = make(home)
     await pay.begin(cart())
     assert await pay.intercept("Cancel.") is True
-    assert pay.co is None and not eng.system_extra
+    assert pay.co is None and not any("waiting for the driver's approval" in s for s in eng.system_extra)
     assert eng.cards()[-1]["title"] == "Checkout cancelled"
     await pay.begin(cart())
     await eng.action_handlers["cancel"]({})
@@ -347,3 +353,215 @@ def test_bridge_falls_back_to_sim_without_devices(home, monkeypatch):
     b = VerifierBridge(home, simulated=False, step_s=0.01)
     b._build()
     assert b.simulated is True
+
+
+@arun
+async def test_code_spoken_in_pieces_and_corrected_before_it_counts(home):
+    _eng, pay = make(home)
+    await pay.begin(cart(400.0, place_id="p_new"))
+    await pay.intercept("approve")
+    await settle(pay)
+    code = pay.co.phone_note
+    await pay.intercept(" ".join(code[:2]))                    # first pause: two digits
+    await pay.intercept(" ".join(code[2:]))                    # the rest arrives separately
+    assert pay.co.confirming and pay.co.heard == code
+    assert await pay.intercept("no") is True                   # "no" here is a correction, not a cancel
+    assert pay.co is not None and pay.co.heard == "" and pay.co.otp.attempts_left == 3
+    await pay.intercept(" ".join(code))
+    await pay.intercept("yes")
+    await wait_task(pay)
+    assert pay.co is None and pay.ledger.entries()[-1].kind == "captured"
+
+
+@arun
+async def test_too_many_digits_start_over_without_using_an_attempt(home):
+    _eng, pay = make(home)
+    await pay.begin(cart(400.0, place_id="p_new"))
+    await pay.intercept("approve")
+    await settle(pay)
+    await pay.intercept("1 2 3 4 5 6 7 8")
+    assert pay.co.heard == "" and not pay.co.confirming and pay.co.otp.attempts_left == 3
+
+
+def test_spoken_digits_number_words():
+    assert spoken_digits("forty eight twenty one", lenient=True) == "4821"
+    assert spoken_digits("double five triple seven", lenient=True) == "55777"
+    assert spoken_digits("nine one one oh", lenient=True) == "9110"
+    assert spoken_digits("forty eight") is None                  # only while a code is awaited
+
+
+def test_real_pi_transcripts_parse():
+    """Heard on the Pi during a live OTP step; each one failed before."""
+    from cabin.payment import is_redo, is_yes
+    code = "249826"
+    for heard in ("two four nine eight, two, six.", "Hey, it is two four nine eight two six",
+                  "Here I'm going to say from the start it is two four nine eight two six"):
+        assert spoken_digits(heard, lenient=True) == code
+    assert spoken_digits("eight five eight two zero one. I think we went. There was last one.", lenient=True) == "858201"
+    assert spoken_digits("Two full mine", lenient=True) == "249"
+    for heard in ("Yes, confirmed.", "is confirmed", "Yes. I think it's a general as well as possible. Yes."):
+        assert is_yes(heard) and not is_redo(heard)
+    assert is_redo("no, that's wrong") and not is_yes("no, that's wrong")
+
+
+@arun
+async def test_repeating_the_code_confirms_it(home):
+    _eng, pay = make(home)
+    await pay.begin(cart(400.0, place_id="p_new"))
+    await pay.intercept("approve")
+    await settle(pay)
+    code = pay.co.phone_note
+    await pay.intercept(" ".join(code))
+    await pay.intercept("it is " + " ".join(code))          # said again instead of "yes"
+    await wait_task(pay)
+    assert pay.co is None and pay.ledger.entries()[-1].kind == "captured"
+
+
+@arun
+async def test_paid_receipt_shows_route_map_under_navigate_button_not_the_camera(home):
+    import asyncio
+    from types import SimpleNamespace
+
+    eng, pay = make(home, PAY_SIM_VOICE="accept", PAY_SIM_FACE="accept")
+
+    class Maps:
+        async def route(self, a, b):
+            return SimpleNamespace(coords=[a, b])
+
+        async def render(self, **kw):
+            assert [p[2] for p in kw["pins"]] == ["car", "dest"] and kw["route"]
+            return "file:///tmp/route.png"
+    eng.tools.maps = Maps()
+    seed_known(pay)
+    c = cart(4.0)
+    c["place"].update(lat=10.82, lon=78.69)
+    await pay.begin(c)
+    await eng.action_handlers["approve_face"]({})
+    await wait_task(pay)
+    receipt = eng.cards()[-1]
+    assert receipt["kind"] == "receipt" and receipt["hero"] is None              # no camera preview
+    assert receipt["actions"][0]["key"] == "drive_there"
+    await asyncio.wait_for(pay._map_task, 2)
+    assert eng.cards()[-1]["below"]["source"] == "file:///tmp/route.png"
+    assert "drive_there" in eng.action_handlers
+
+
+def test_payment_line_on_a_real_engine_is_spoken_and_stays_out_of_the_history(brain, home):
+    from respond_rig import ScriptedLLM, said, text
+    from respond_rig import run as rig_run
+    rig = brain(llm=ScriptedLLM([text("All good.")]), PAY_SIM_STEP_S="0.01")
+    eng = rig.eng
+    eng.tools.extend = lambda *a, **k: None
+    pay = Payment(eng)
+    pay.install()
+
+    async def go():
+        await rig.ready()
+        await pay.begin(cart(8.5, place_id="p_real_engine"))
+        assert eng.state == "idle" and rig.messages == []
+        await pay.intercept("cancel")
+        await rig.turn("thanks")
+    rig_run(go())
+    spoken = said(rig)
+    assert "Blue Bottle" in spoken[0] and "cancelled" in spoken[1] and spoken[-1] == "All good."
+    assert all("Blue Bottle" not in str(m) for m in rig.llm.seen[0])
+
+
+# replies, amounts and wording heard on the Pi --------------------------------------
+def test_drive_replies_accept_natural_phrasing():
+    from cabin.payment import drive_reply
+    for said_ in ("Yes, of course.", "yes please", "Yeah sure", "Sure, take me there", "of course",
+                  "yes go ahead", "Okay let's go", "yes", "Hey Nova, yes drive there"):
+        assert drive_reply(said_) == "yes", said_
+    for said_ in ("no", "No, not now thanks.", "nope", "not now", "no thanks", "don't", "nah, later",
+                  "yes but not now"):
+        assert drive_reply(said_) == "no", said_
+    for said_ in ("what are the temples nearby", "add a coffee", ""):
+        assert drive_reply(said_) is None, said_
+
+
+def test_rupees_are_spoken_as_rupees_and_paise():
+    from cabin.payment import money_words
+    assert money_words(74.39, "INR") == "74 rupees 39 paise"
+    assert money_words(50.0, "INR") == "50 rupees"
+    assert money_words(1.01, "INR") == "1 rupee 1 paisa"
+    assert money_words(4.0, "USD") == "4 dollars"
+
+
+def inr_cart(total: float) -> dict:
+    return {"lines": [{"item_id": "i1", "name": "Lime soda", "qty": 1, "unit_price": total, "options": {}}],
+            "total": total, "currency": "INR", "place": {"id": "p_padma", "name": "New Padma Hotel"}}
+
+
+@arun
+async def test_an_order_under_the_card_minimum_never_opens_a_checkout(home):
+    eng, pay = make(home)
+    res = await pay.begin(inr_cart(38.64))
+    assert res["status"] == "below_minimum" and pay.co is None
+    assert "₹50" in res["message"] and "38.64" in res["message"]
+    assert not [c for c in eng.cards() if c.get("kind") == "checkout"]
+    res = await pay.begin(inr_cart(74.39))
+    assert res["status"] == "awaiting_approval" and pay.co is not None
+
+
+@arun
+async def test_after_payment_the_model_knows_the_order_is_placed(home):
+    eng, pay = make(home)
+    seed_known(pay)
+    await pay.begin(cart(4.0))
+    await pay.intercept("approve")
+    await wait_task(pay)
+    notes = [s for s in eng.system_extra if s]
+    assert len(notes) == 1
+    assert "Blue Bottle" in notes[0] and "paid" in notes[0].lower() and "checkout" in notes[0].lower()
+    await pay.begin(cart(6.0))                               # a new order replaces the note
+    assert not any("already paid" in s.lower() for s in eng.system_extra)
+
+
+@arun
+async def test_no_face_in_view_is_not_called_a_mismatch(home):
+    from types import SimpleNamespace
+    eng, pay = make(home)
+    seed_known(pay)
+    await pay.begin(cart(4.0))
+    seen = SimpleNamespace(status="NoFaceDetected", available=True)
+    verifier = SimpleNamespace(seam=SimpleNamespace(face=SimpleNamespace(last=seen)))
+
+    async def no_face(co, method):
+        co.verifier = verifier
+        return SimpleNamespace(success=False, detail="Face didn't match"), "", True
+    pay._run_verifier = no_face
+    await pay._verify(pay.co, "face")
+    assert pay.co.detail.startswith("I couldn't see your face")
+    seen.status = "Failure"
+    await pay._verify(pay.co, "face")
+    assert pay.co.detail == "Face didn't match"
+
+
+@arun
+async def test_paying_refreshes_the_shop_line_the_model_reads(home):
+    eng, pay = make(home)
+    refreshed = []
+
+    class Shop:
+        def clear(self):
+            refreshed.append("cleared")
+    eng.shop = Shop()
+    eng.commerce = type("C", (), {"refresh_summary": lambda self: refreshed.append("summary")})()
+    seed_known(pay)
+    await pay.begin(cart(4.0))
+    await pay.intercept("approve")
+    await wait_task(pay)
+    assert refreshed == ["cleared", "summary"]                 # a stale "cart at ..." line read as unpaid
+
+
+def test_an_active_route_is_in_the_system_message(brain, home):
+    from types import SimpleNamespace
+
+    from respond_rig import ScriptedLLM, text
+    rig = brain(llm=ScriptedLLM([text("x")]))
+    eng = rig.eng
+    eng.nav = SimpleNamespace(agent=SimpleNamespace(active=True, dest=SimpleNamespace(name="Tiruchi Sakthi Vilas")))
+    assert "Navigation is active to Tiruchi Sakthi Vilas" in eng._system()["content"]
+    eng.nav.agent.active = False
+    assert "Navigation is active" not in eng._system()["content"]

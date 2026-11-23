@@ -127,8 +127,8 @@ def test_drive_there_after_capture(tmp_path, monkeypatch):
     eng = _PayEngine()
     pay = Payment(eng)
     pay.install()
-    cart = {"lines": [{"item_id": "i1", "name": "Filter coffee", "qty": 1, "unit_price": 40.0, "options": {}}],
-            "total": 40.0, "currency": "INR",
+    cart = {"lines": [{"item_id": "i1", "name": "Filter coffee", "qty": 2, "unit_price": 37.0, "options": {}}],
+            "total": 74.0, "currency": "INR",
             "place": {"id": "poi-anna", "name": "Anna Cafe", "lat": 10.81, "lon": 78.72, "address": "Trichy"}}
     run(pay.begin(cart))
     result = SimpleNamespace(success=True, tier=SimpleNamespace(value="voice"), method="voice")
@@ -276,3 +276,29 @@ def test_one_tick_task_at_a_time_and_failures_are_logged(monkeypatch, caplog):
     with caplog.at_level("WARNING", logger="nav.plugin"):
         run(go())
     assert any("guidance tick failed" in r.message for r in caplog.records)
+
+
+def test_cue_on_a_real_engine_is_spoken_when_idle_and_queued_during_a_turn(brain):
+    from respond_rig import ScriptedLLM, said, text
+    from respond_rig import run as rig_run
+
+    from cabin.nav.plugin import _say_cue
+    rig = brain(llm=ScriptedLLM([text("First sentence of the reply. "), ("pause",), text("Second sentence follows it.")]))
+    eng = rig.eng
+    cue = _say_cue(eng)
+
+    async def go():
+        await rig.ready()
+        await cue("In 200 meters turn left.")
+        assert said(rig) == ["In 200 meters turn left."] and eng.state == "idle" and eng.messages == []
+        queued = []
+
+        def tap(kind, value):
+            if kind == "reply" and value and not queued:
+                queued.append(asyncio.ensure_future(cue("Keep right.")))
+        eng.event_taps.append(tap)
+        await rig.turn("tell me something")
+        await asyncio.gather(*queued)
+    rig_run(go())
+    assert "Keep right." not in said(rig) and eng._nav_cues == ["Keep right."]
+    assert said(rig)[0] == "In 200 meters turn left." and eng.state == "idle"

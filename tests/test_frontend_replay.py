@@ -101,10 +101,16 @@ def replay(mic: np.ndarray, ref: np.ndarray | None, aec: str, vad_engine: str = 
         frontend.wake_required = lambda: True
         frontend.wake_transcriber = lambda: wake_with.transcribe_sync
     try:
-        fe = FrontEnd(Settings(settings), events.append, reference=ReferenceTap(),
-                      stages=[VadStage(vad._update_sync, vad._reset_state)])
+        _replay_frames(mic, ref, events, settings, vad)
     finally:
         frontend.wake_required, frontend.wake_transcriber = saved
+    return events
+
+
+def _replay_frames(mic: np.ndarray, ref: np.ndarray | None, events: list, settings: dict, vad) -> None:
+    """The wake stage looks the transcriber hook up when it decides, so the hooks stay installed throughout."""
+    fe = FrontEnd(Settings(settings), events.append, reference=ReferenceTap(),
+                  stages=[VadStage(vad._update_sync, vad._reset_state)])
     tap = fe.reference
     wake = [st for st in fe.stages if hasattr(st, "_job")]
     n = len(mic) // FRAME
@@ -119,7 +125,6 @@ def replay(mic: np.ndarray, ref: np.ndarray | None, aec: str, vad_engine: str = 
         for st in wake:                                  # the recogniser runs in real time live; here, wait for it
             if st._job is not None:
                 st._job[0].result()
-    return events
 
 
 def starts(events) -> int:
@@ -160,13 +165,14 @@ def test_replay_with_reference_runs_the_software_canceller():
 
 def test_recorder_manifest_covers_every_clip_and_names_expected_decisions():
     rec = _recorder()
-    names = [c.name for c in rec.CLIPS]
-    assert names == ["clean_speech", "speech_over_nova", "tv_speech", "music", "fan", "two_people", "short_words"]
+    assert list(rec.CORE) == ["clean_speech", "speech_over_nova", "tv_speech", "music", "fan", "two_people", "short_words"]
     by = {c.name: c for c in rec.CLIPS}
     assert by["speech_over_nova"].plays_reference
     assert by["clean_speech"].transcript and by["short_words"].transcript
     assert all(by[n].expected_starts == 0 for n in ("fan",))
-    m = rec.build_manifest("WM8960", {"fan": 18.0})
+    m = rec.build_manifest("WM8960", {"fan": 18.0, "wake_driver": 93.0}, cues={"wake_driver": [3.01, 9.02]})
+    assert m["clips"]["wake_driver"]["cues"] == [3.01, 9.02] and m["clips"]["wake_driver"]["eval_only"]
+    assert m["clips"]["wake_driver"]["kind"] == "wake_driver"
     assert m["device"] == "WM8960" and m["sample_rate"] == MIC_SR
     assert m["clips"]["fan"]["file"] == "fan.wav" and m["clips"]["fan"]["expected_starts"] == 0
 
@@ -178,7 +184,7 @@ def _cases(root: Path = FIXTURES, *, skip_if_empty: bool = True) -> list:
     for manifest in sorted(root.glob("*/manifest.json")):
         data = json.loads(manifest.read_text())
         for name, clip in data["clips"].items():
-            if (manifest.parent / clip["file"]).is_file():
+            if (manifest.parent / clip["file"]).is_file() and not clip.get("eval_only"):
                 out.append(pytest.param(manifest.parent, data["device"], name, clip, id=f"{data['device']}-{name}"))
     if out or not skip_if_empty:
         return out

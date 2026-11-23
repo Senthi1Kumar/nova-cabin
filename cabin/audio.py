@@ -435,6 +435,18 @@ class Player:
         self._win_n = 0
         self._win_t = 0.0
         self._was_playing = False
+        self._paused = False
+        self._paused_at = 0.0
+        self._clock: Callable[[], float] = time.monotonic
+        self._closed = False
+        try:
+            self.preroll_s = max(0.0, float(os.environ.get("TTS_PREROLL_MS", "400"))) / 1000.0
+        except ValueError:
+            self.preroll_s = 0.4
+        self._holding = False          # a fresh run waits for `preroll_s` of audio so slow first chunks cannot starve it
+        self._hold_deadline = 0.0
+        self._fade_in_pos: int | None = 0   # samples of the fade-in already applied; None = no fade pending
+        self._flush_tail: np.ndarray | None = None
         global current_reference
         self.reference = current_reference = ReferenceTap()
         self.reference.delay_fn = lambda: self.reference_delay_s
@@ -466,31 +478,94 @@ class Player:
         """Seconds between a sample being handed to the output and it leaving the speaker."""
         return self.latency
 
-    def enqueue(self, pcm16: bytes | np.ndarray, sr: int = TTS_SR) -> float:
+    @property
+    def _fade_n(self) -> int:
+        return int(self.sr * 0.006)
+
+    def _begin_play(self, now: float) -> None:
+        """Playback starts now (lock held): the clock anchors here and the first samples fade in."""
+        self._holding = False
+        self._anchor = now + self.latency
+        self._fade_in_pos = 0
+
+    def enqueue(self, pcm16: bytes | np.ndarray, sr: int = TTS_SR, *, final: bool = False) -> float:
+        """Queue a chunk; returns when its first sample is audible. A run that starts from empty is held
+        until ``preroll_s`` of audio is queued (or `release`), so the start times of chunks queued meanwhile
+        are estimates that assume the pre-roll fills on time. ``final`` marks a complete utterance (nothing more
+        follows), which is never held, so its start time is exact."""
         x = np.frombuffer(pcm16, np.int16).astype(np.float32) / 32768.0 if isinstance(pcm16, bytes) else pcm16
         y = resample(x, sr, self.sr)
         if self.gain != 1.0:                       # small speakers: boost, soft-limit so peaks never clip
             y = np.tanh(y * self.gain / 0.9) * 0.9
-        # 6 ms fades so chunk joins never click
-        n = min(len(y) // 4, int(self.sr * 0.006))
-        if n > 1:
-            ramp = np.linspace(0, 1, n, dtype=np.float32)
-            y[:n] *= ramp
-            y[-n:] *= ramp[::-1]
         with self._lock:
+            now = self._clock()
             if self._queued <= 0:
-                self._anchor = time.monotonic() + self.latency
                 self._consumed = 0
+                self._fade_in_pos = 0
+                if self.preroll_s > 0 and not final:
+                    self._holding = True
+                    self._hold_deadline = now + self.preroll_s * 2
+                    self._anchor = now + self.latency + self.preroll_s
+                else:
+                    self._anchor = now + self.latency
             start = self._anchor + (self._consumed + self._queued) / self.sr
             self._buf.append(y)
             self._queued += len(y)
             self._was_playing = True
+            if self._holding and (final or self._queued >= self.preroll_s * self.sr):
+                self._begin_play(now)
+                start = self._anchor + self._consumed / self.sr + (self._queued - len(y)) / self.sr
         return start
+
+    def release(self) -> None:
+        """End of an utterance: play what is queued without waiting for the rest of the pre-roll."""
+        with self._lock:
+            if self._holding:
+                self._begin_play(self._clock())
 
     def flush(self) -> None:
         with self._lock:
+            if self._buf and self._queued > 0 and not self._paused and not self._holding:
+                n = min(self._fade_n, len(self._buf[0]))     # ramp the cut so it does not click
+                if n > 1:
+                    self._flush_tail = self._buf[0][:n] * np.linspace(1, 0, n, dtype=np.float32)
             self._buf.clear()
             self._queued = 0
+            self._paused = False
+            self._holding = False
+
+    def pause(self) -> bool:
+        """Hold playback where it is (queued audio stays, nothing is flushed); False when nothing is playing."""
+        with self._lock:
+            if self._paused or self._queued <= 0:
+                return False
+            self._paused, self._paused_at = True, self._clock()
+            return True
+
+    def resume(self) -> float:
+        """Continue from the paused position; returns the seconds it was paused.
+
+        The playback clock is moved on by the pause so the start times already handed out by ``enqueue`` and the
+        ones handed out later stay on one timeline."""
+        with self._lock:
+            if not self._paused:
+                return 0.0
+            held = self._clock() - self._paused_at
+            self._paused = False
+            self._anchor += held
+            self._hold_deadline += held
+            self._fade_in_pos = 0
+            return held
+
+    @property
+    def paused(self) -> bool:
+        return self._paused
+
+    @property
+    def position_s(self) -> float:
+        """Seconds of the current run played so far (does not advance while paused)."""
+        with self._lock:
+            return self._consumed / self.sr
 
     @property
     def playing(self) -> bool:
@@ -510,23 +585,53 @@ class Player:
         out = np.zeros(n, np.float32)
         i = 0
         drained = False
+        if self._paused:
+            self._env_db += (-90.0 - self._env_db) * 0.3
+            return out
         with self._lock:
-            t_block = self._anchor + self._consumed / self.sr
-            while i < n and self._buf:
-                head = self._buf[0]
-                k = min(n - i, len(head))
-                out[i:i + k] = head[:k]
-                if k == len(head):
-                    self._buf.popleft()
-                else:
-                    self._buf[0] = head[k:]
-                i += k
-                self._queued -= k
-                self._consumed += k
-            if self._was_playing and self._queued <= 0:
-                self._queued = 0
-                self._was_playing = False
-                drained = True
+            if self._flush_tail is not None:
+                tail, self._flush_tail = self._flush_tail, None
+                k = min(n, len(tail))
+                out[:k] = tail[:k]
+                self._fade_in_pos = 0
+            if self._holding and self._clock() >= self._hold_deadline:
+                self._begin_play(self._clock())
+            if self._holding:
+                held = True
+            else:
+                held = False
+                t_block = self._anchor + self._consumed / self.sr
+                while i < n and self._buf:
+                    head = self._buf[0]
+                    k = min(n - i, len(head))
+                    out[i:i + k] = head[:k]
+                    if k == len(head):
+                        self._buf.popleft()
+                    else:
+                        self._buf[0] = head[k:]
+                    i += k
+                    self._queued -= k
+                    self._consumed += k
+                if self._was_playing and self._queued <= 0:
+                    self._queued = 0
+                    self._was_playing = False
+                    drained = True
+                fn = self._fade_n
+                if i and self._fade_in_pos is not None and fn > 1:
+                    pos = self._fade_in_pos
+                    k = min(i, fn - pos)
+                    if k > 0:
+                        out[:k] *= np.linspace(0, 1, fn, dtype=np.float32)[pos:pos + k]
+                    self._fade_in_pos = pos + k if pos + k < fn else None
+                elif i:
+                    self._fade_in_pos = None
+                if drained and i and fn > 1:           # real end of the queued audio (or an underrun)
+                    m = min(i, fn)
+                    out[i - m:i] *= np.linspace(1, 0, m, dtype=np.float32)
+                    self._fade_in_pos = 0
+        if held:
+            self._env_db += (-90.0 - self._env_db) * 0.3
+            return out
         if i:
             self.reference.write(t_block, out[:i], self.sr)
             self._report(t_block, out[:i])
@@ -559,11 +664,12 @@ class Player:
 
     def _null_loop(self) -> None:
         step = 0.02
-        while True:
+        while not self._closed:
             time.sleep(step)
             self._pull(int(self.sr * step))
 
     def close(self) -> None:
+        self._closed = True
         if self._stream is not None:
             self._stream.stop()
             self._stream.close()
@@ -589,8 +695,9 @@ class Microphone:
     DRIFT_CHECK_S = 60.0               # without a device clock: compare the counter with time.monotonic() this often
     DRIFT_S = 0.02
 
-    def __init__(self, on_frame: Callable[[np.ndarray], None], device=None) -> None:
+    def __init__(self, on_frame: Callable[[np.ndarray], None], device=None, channel: int | None = None) -> None:
         self.on_frame = on_frame
+        self.channel = 0
         self._bad_listeners: set = set()
         self._stream = None
         self._carry = np.zeros(0, np.float32)
@@ -602,16 +709,21 @@ class Microphone:
         self.error = _SD_ERR
         if sd is None:
             return
-        for dev in ((device, None) if device is not None else (None,)):
+        tries = [(d, channel) for d in ((device, None) if device is not None else (None,))]
+        if channel is not None:                              # then the same devices mixed down, as before
+            tries += [(d, None) for d in ((device, None) if device is not None else (None,))]
+        for dev, ch in tries:
             try:
                 info = sd.query_devices(dev, "input")
-                self.sr = int(info["default_samplerate"])
-                self._stream = sd.InputStream(samplerate=self.sr, channels=1, dtype="float32",
-                                              device=dev, blocksize=int(self.sr * FRAME_MS / 1000),
-                                              callback=self._cb)
+                self.sr = MIC_SR if ch is not None else int(info["default_samplerate"])
+                self._stream = sd.InputStream(samplerate=self.sr, channels=2 if ch is not None else 1,
+                                              dtype="float32", device=dev,
+                                              blocksize=int(self.sr * FRAME_MS / 1000), callback=self._cb)
                 self._stream.start()
+                self.channel = ch or 0
                 self.error = None
-                log.info("mic: %s @ %d Hz", info["name"], self.sr)
+                log.info("mic: %s @ %d Hz, %s", info["name"], self.sr,
+                         f"channel {ch} of 2" if ch is not None else "mixed down")
                 break
             except Exception as e:     # noqa: BLE001
                 self.error = str(e)
@@ -637,7 +749,7 @@ class Microphone:
         return adc + self._clock_off
 
     def _cb(self, indata, frames, time_info, status) -> None:
-        x = resample(indata[:, 0], self.sr, MIC_SR)
+        x = resample(indata[:, self.channel], self.sr, MIC_SR)
         t_buf = self._buffer_time(time_info, frames, status)
         start = self._emitted + len(self._carry)           # index of x's first new sample
         if t_buf is None:                                  # no usable device clock: count samples
@@ -698,6 +810,33 @@ def wav_bytes(pcm16: bytes, sr: int = MIC_SR) -> bytes:
 
 
 _SHARED_HOSTS = ("pipewire", "pulse", "default")
+_DEFAULT_SOURCE: str | None = None
+XVF_CHANNELS = {"comms": 0, "asr": 1}          # XVF3800 USB out: L = processed comms beam, R = ASR beam
+
+
+def pipewire_default_source() -> str:
+    """The PipeWire/Pulse default capture source name, or "" when it cannot be asked."""
+    global _DEFAULT_SOURCE
+    if _DEFAULT_SOURCE is None:
+        try:
+            import subprocess
+            _DEFAULT_SOURCE = subprocess.run(["pactl", "get-default-source"], capture_output=True, text=True,
+                                             timeout=2).stdout.strip()
+        except Exception:                     # noqa: BLE001
+            _DEFAULT_SOURCE = ""
+    return _DEFAULT_SOURCE
+
+
+def mic_channel(spec: str, choice: str) -> int | None:
+    """Which capture channel to keep: None mixes down. ``auto`` keeps the XVF3800's ASR beam when the board is
+    the default source, since averaging its two differently processed outputs blurs both."""
+    choice = (choice or "auto").lower()
+    if choice in XVF_CHANNELS:
+        return XVF_CHANNELS[choice]
+    if choice == "mix":
+        return None
+    xvf = "xvf3800" in (spec or "").lower() or "xvf3800" in pipewire_default_source().lower()
+    return XVF_CHANNELS["asr"] if xvf else None
 
 
 def _is_raw_hw(name: str) -> bool:
@@ -739,7 +878,12 @@ def resolve_device(spec: str, *, kind: str = "input"):
     for host in _SHARED_HOSTS:
         for i, n in usable:
             if n.lower() == host:
-                log.info("audio: %r not exposed by PipeWire; using the %s device (system default source)",
-                         spec, n)
+                source = pipewire_default_source()
+                if kind == "input" and want in source.lower():
+                    log.info("audio: %r is the PipeWire default source; capturing it through the %s device",
+                             spec, n)
+                else:
+                    log.warning("audio: %r is not the PipeWire default source (%s); using the %s device",
+                                spec, source or "unknown", n)
                 return i
     return named[0][0] if named else spec

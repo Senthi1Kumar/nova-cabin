@@ -21,6 +21,7 @@ from typing import Any
 
 from .redact import add_secret, redact
 from .sink import Sink
+from . import otel
 from .spans import Span, TurnSpans
 
 __all__ = ["Span", "Telemetry", "TurnSpans", "get", "install", "install_logging", "redact", "reset"]
@@ -111,7 +112,7 @@ class Telemetry:
     # ── turns, tools, models ──
     def turn(self) -> TurnSpans:
         tid = f"{self._prefix}-{next(self._ids)}"
-        ts = TurnSpans(tid, on_done=self._turn_done)
+        ts = TurnSpans(tid, on_done=self._turn_done, on_mark=otel.mark if otel.active() else None)
         self._turn = ts
         self._acc[tid] = {"model": None, "tokens_in": 0, "tokens_out": 0, "cost": 0.0}
         for old in list(self._acc)[:-8]:
@@ -120,6 +121,7 @@ class Telemetry:
 
     def _turn_done(self, rec: dict) -> None:
         rec.update(self._acc.pop(rec["turn_id"], {}))
+        otel.turn_done(rec)
         self._put("perf", rec)
 
     def tool(self, name: str, args: Any, result: Any, duration_s: float, agent: str | None = None,

@@ -65,6 +65,8 @@ Window {
             driverName: typeof driverName !== "undefined" ? driverName : "Driver"
             outsideTemp: assistant.outside
             simulation: assistant.simulation
+            gpsState: assistant.gpsState
+            gpsEnabled: assistant.gpsEnabled
             tour: assistant.tour
             notice: assistant.notice
             noticeCode: assistant.noticeCode

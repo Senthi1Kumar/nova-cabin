@@ -15,6 +15,8 @@ OpenRouter.
 - **Compound requests.** "Find a coffee shop, then add a flat white and pay" is split into steps, executed in
   order and answered in one reply.
 - **Live places in INR.** Mapbox-backed place search with an offline catalogue fallback, menus and prices.
+- **Smooth navigation.** Long Mapbox routes are thinned once with a vectorised Douglas–Peucker pass and cached,
+  so starting a route does not stall the screen (about 120 ms for a 12,000-point route on the Pi 5).
 - **DriveAuth payments.** Checkout approved by Voice ID, Face ID or a one-time passcode, with an encrypted wallet
   that stores only tokens, brand, last four digits and expiry.
 - **Memory.** Short-term conversation summaries and a per-driver profile (home, work, preferences).
@@ -64,8 +66,26 @@ Put keys in `.env` (created from `.env.example`; keep it `chmod 600`). Keys are 
 |---|---|
 | `OPENROUTER_API_KEY` | the language model (required for the live assistant) |
 | `MAPBOX_ACCESS_TOKEN` | live places, routes and map tiles (offline catalogue without it) |
+| `OPENWEATHER_API_KEY` | current weather and a 5-day forecast (optional; Open-Meteo is used without it or on any error) |
 | `EXA_API_KEY` | web search through the MCP server (optional) |
+| `STRIPE_SECRET_KEY` | test-mode card capture at checkout (optional): an `sk_test_` key, or a restricted `rk_test_` key with PaymentIntents: Write only. Live keys are refused |
+| `TWILIO_ACCOUNT_SID`, `TWILIO_VERIFY_SERVICE_SID`, `DRIVER_PHONE` | SMS one-time passcodes at checkout (optional) |
+| `TWILIO_API_KEY_SID`, `TWILIO_API_KEY_SECRET` | the Twilio login; preferred over `TWILIO_AUTH_TOKEN`, because an API key can be revoked on its own |
 | `TYPESAFE_API_KEY` | optional; reported by the doctor, not required |
+
+### Encrypted keys
+
+Once `.env` is filled in, move every secret into an encrypted vault:
+
+```bash
+.venv/bin/python -m cabin.vault seal      # secrets move to .env.vault; .env keeps only settings
+.venv/bin/python -m cabin.vault list      # names only
+.venv/bin/python -m cabin.vault set NAME  # add or replace one key (hidden prompt, or piped on stdin)
+```
+
+The vault is decrypted into memory when the app starts; no plain-text copy is written to disk. Its key is
+`~/.config/nova-cabin/vault.key` (mode 600). Back that file up somewhere other than the Pi: without it the vault
+cannot be opened.
 
 ## Demo script
 

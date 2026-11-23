@@ -114,6 +114,10 @@ class Commerce:
     def _sync(self) -> None:
         self.engine.system_extra[self._slot] = self.shop.summary()
 
+    def refresh_summary(self) -> None:
+        """Rewrite the shop line the model reads, after the cart changed outside a shop tool (a payment)."""
+        self._sync()
+
     def _err(self, e: ShopError) -> tuple[dict, None, None]:
         return {"error": str(e)}, None, None
 
@@ -423,7 +427,10 @@ class Commerce:
         payment = getattr(self.engine, "payment", None)
         if payment:
             self.shop.view = "checkout"
-            await payment.begin(snap)
+            begun = await payment.begin(snap)
+            if isinstance(begun, dict) and begun.get("status") in ("below_minimum", "empty_cart"):
+                self.shop.view = "cart"                      # no checkout opened: the cart stays as it was
+                return begun, self.cart_card(), None
             return {"status": "checkout_started", "total": money(snap["total_cents"], snap["currency"]),
                     "place": snap["place"]["name"]}, None, None
         self.engine.emit("toast", "Checkout is not available yet")

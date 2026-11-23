@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import asyncio
 import collections
+import contextlib
 import datetime as dt
 import json
 import logging
@@ -32,11 +33,15 @@ import numpy as np
 from driveos.config import LocationConfig
 
 from . import frontend
-from .audio import FRAME_MS, VAD, Microphone, Player, VADConfig, resolve_device, to_pcm16
+from .audio import FRAME_MS, TTS_SR, VAD, Microphone, Player, VADConfig, resolve_device, to_pcm16
+from .brain.barge import VERIFY_TIMEOUT_S, is_false_interruption
 from .brain.compound import COMPOUND_HINT, outcome_from, merge_reply
+from .brain.filler import DEFAULT_AFTER_MS, Filler, all_phrases
 from .brain.freshness import label_stale, stamp
 from .brain.guarantee import (ASK_PLACE, LET_ME_TRY, NUDGE, cant_first, needs_tool, rules_call,
-                              tool_names)
+                              tool_names, vet_sentence)
+from .brain.sentences import split_sentences
+from .brain.short_tts import ShortTTS, active_limit
 from .config import Settings
 from .llm import ChatClient
 from .providers.wake import WakeMatcher, split_phrases
@@ -47,8 +52,6 @@ from .tools import Toolbox, Vehicle, gather_tools, tool_result_json
 from .tts import Speech, estimate_words, make_tts
 
 log = logging.getLogger("engine")
-
-SENT_BOUNDARY = re.compile(r"[.!?…][\"”’)]*\s")
 
 
 def frame_level(frame: np.ndarray) -> float:
@@ -71,32 +74,59 @@ class Engine:
     HISTORY = 18
     _spans = None
     _tel_failed = False
+    pipe_speaker = None                        # Pipecat speaking pipeline when VOICE_PIPELINE=pipecat
+    room = None                                # LiveKit room service when LIVEKIT_ROOM_ENABLED
+    room_link_factory = None                   # replaces the LiveKit connection (tests)
+    sessions = None                            # remote session manager when SESSION_SERVER_ENABLED
+    _remote_turn = False                       # the turn in progress began in the room, not at the car mic
+    _level_tasks: list | None = None           # level tasks of the speech in progress
+    _silent_until = 0.0
+    # Defaults for an engine built without __init__ (tests); __init__ sets the real ones.
+    _barge = None
+    _said_text = False
+    _filler_warm = None
+    barge_verify_s = VERIFY_TIMEOUT_S
+    filler = Filler(0)
 
     def __init__(self, cfg: Settings, emit: Callable[[str, object], None], cache: Path,
                  sim: bool = False, autopilot: bool = False) -> None:
         self.cfg = cfg
         self._emit_raw = emit
         self.emit = self._emit_traced
+        self.event_taps: list[Callable[[str, object], None]] = []
         self._spans = None
         self._tel_failed = False
         self.cache = cache
         self.sim = sim
         self.autopilot_enabled = autopilot
         self.autopilot = None
+        # The last card Nova produced, not the card on screen: it survives the turn-start clear on purpose
+        # (payment receipt follow-up, memory de-duplication and the sim autopilot read it).
         self.last_card: dict | None = None
         self.nav_open = False
         self.loop: asyncio.AbstractEventLoop | None = None
         self.state = "idle"
-        self.messages: list[dict] = []
+        self._messages: list[dict] = []
+        self.brain = None                      # Pipecat turn loop when LLM_PIPELINE=pipecat (owns the history then)
+        self.flows = None                      # FlowRuntime when FLOWS_ENABLED=true (see cabin/flows)
         self._turn: asyncio.Task | None = None
         self._speaker: asyncio.Task | None = None
         self._speak_q: asyncio.Queue | None = None
+        self._oot_lock: asyncio.Lock | None = None   # out-of-turn speech on the Pipecat turn loop, one utterance at a time
         self._spoken = ""                      # text actually voiced this turn
+        self.short_tts = ShortTTS()            # spoken-word count of this turn while the thermal step is engaged
+        self.filler = Filler(cfg.num("FILLER_AFTER_MS", DEFAULT_AFTER_MS))
+        self._filler_pcm: dict[str, bytes] = {}    # synthesised audio of each filler phrase
+        self._filler_warm: asyncio.Task | None = None
+        self._barge: BargeHold | None = None   # reply paused for speech whose transcript has not arrived yet
+        self._said_text = False                # text of this turn was queued for speech before its tool round
         self._cant, self._cant_call, self._vet_first, self._turn_outcomes = False, None, False, []
         self._listen_session = None
+        self.listener = None                   # Pipecat listening pipeline when VOICE_PIPELINE=pipecat
         self._listen_started = 0.0
         self._listen_armed_at = 0.0
         self._heard_speech = False
+        self._utterance_cut = False
         self._preroll: collections.deque = collections.deque()
         self._clean_active = False             # STT/pre-roll are fed the echo-cancelled stream
         self._clean_anchor = None              # last clean frame already consumed
@@ -112,6 +142,7 @@ class Engine:
         self.action_handlers: dict[str, Callable[[dict], Awaitable[None]]] = {}
         self.intercepts: list[Callable[[str], Awaitable[bool]]] = []
         self.system_extra: list[str] = []
+        self.speaker = None                    # SpeakerTagger: who is speaking, as a context line (brain/speaker_tag.py)
         self.planner = None
         self.memory = None
         # shutdown seam: plugins append ``async fn() -> None``; stop() awaits them in reverse order
@@ -119,6 +150,7 @@ class Engine:
         self._level_tick = 0
         self.handsfree = cfg.get("LISTEN_MODE", "handsfree").lower() == "handsfree"
         self.barge_in = cfg.flag("BARGE_IN", True)
+        self.barge_verify_s = max(0.0, cfg.num("BARGE_VERIFY_S", VERIFY_TIMEOUT_S))
         self.wake = cfg.get("WAKE_WORD").lower().strip()
         # None: ask the front end when the transcript arrives (tests and typed turns).
         # A bool is the decision taken in _end_listen, while state is still "listening".
@@ -138,6 +170,18 @@ class Engine:
             place=cfg.get("VEHICLE_PLACE", sim.fallback_label),
             battery_pct=cfg.num("VEHICLE_BATTERY_PCT", 82), range_full_mi=cfg.num("VEHICLE_RANGE_FULL_MI", 310),
             cabin_temp_f=cfg.num("VEHICLE_CABIN_TEMP_F", 72))
+
+    @property
+    def messages(self) -> list[dict]:
+        """The conversation history: the Pipecat ``LLMContext``'s own list when the Pipecat turn loop is on."""
+        return self.brain.context.messages if self.brain is not None else self._messages
+
+    @messages.setter
+    def messages(self, value: list[dict]) -> None:
+        if self.brain is not None:
+            self.brain.context.set_messages(value)
+        else:
+            self._messages = value
 
     # ── lifecycle ────────────────────────────────────────────────
     async def start(self) -> None:
@@ -179,9 +223,19 @@ class Engine:
         self.player = Player(resolve_device(self.cfg.get("AUDIO_OUTPUT_DEVICE"), kind="output"))
         self.player.gain = max(0.5, min(6.0, self.cfg.num("PLAYBACK_GAIN", self.player.gain)))
         self.player.on_drained = lambda: self.loop.call_soon_threadsafe(self._on_drained)
+        from .audio import mic_channel
         self.mic = Microphone(lambda f: self.loop.call_soon_threadsafe(self._on_frame, f),
-                              resolve_device(self.cfg.get("AUDIO_INPUT_DEVICE")))
+                              resolve_device(self.cfg.get("AUDIO_INPUT_DEVICE")),
+                              channel=mic_channel(self.cfg.get("AUDIO_INPUT_DEVICE"), self.cfg.get("MIC_CHANNEL", "mix")))
         self.voice_ok = self.mic.available and self.stt is not None
+        if self.cfg.get("VOICE_PIPELINE", "legacy").lower() == "pipecat":
+            await self._start_room()
+            await self._start_sessions()
+            if self.voice_ok:
+                await self._start_listener()
+            await self._start_speaker()
+        if self.tts is not None and self.filler.after_s > 0:
+            self._filler_warm = asyncio.ensure_future(self._warm_fillers())
 
         self.emit("providers", {
             "llm": f"{self.llm.label} · {self.llm.model}" if self.llm else "No LLM key",
@@ -218,6 +272,8 @@ class Engine:
             await asyncio.sleep(900)
 
     async def stop(self) -> None:
+        if self._filler_warm is not None:
+            self._filler_warm.cancel()
         await self._cancel_turn()
         for closer in reversed(self.closers):
             try:
@@ -245,6 +301,11 @@ class Engine:
         if not self._tel_failed:
             self._tel_call("event", k, v)
         self._emit_raw(k, v)
+        for tap in tuple(self.event_taps):
+            try:
+                tap(k, v)
+            except Exception:                                        # noqa: BLE001
+                log.exception("event tap failed")
 
     def _span_begin(self, mark: str | None = "speech_end") -> None:
         self._spans = self._tel_call("turn") if not self._tel_failed else None
@@ -262,22 +323,76 @@ class Engine:
                 self._tel_failed = True
                 log.exception("telemetry disabled for this run after an error")
 
+    async def _timed_tool(self, name: str, args: dict):
+        """One tool call through the toolbox with its duration (and failure) reported to telemetry."""
+        t = time.monotonic()
+        watch = self.filler.watch(name, said=self._turn_said, speak=self._speak_filler)
+        try:
+            out = await self.tools.run(name, args)
+        except Exception as e:                                       # noqa: BLE001
+            self._tel_call("tool", name, args, None, time.monotonic() - t, error=str(e)[:200])
+            raise
+        finally:
+            if watch is not None:
+                watch.cancel()
+        res = out[0] if isinstance(out, tuple) else out
+        err = res.get("error") if isinstance(res, dict) else None
+        self._tel_call("tool", name, args, res, time.monotonic() - t, error=str(err)[:200] if err else None)
+        return out
+
+    def _turn_said(self) -> bool:
+        """Whether anything of this turn has been spoken, or queued for speech, so a filler would talk over it."""
+        brain = self.brain
+        return bool(self._said_text or self._spoken.strip() or (brain is not None and brain.running and brain.speaking))
+
+    async def _filler_audio(self, text: str) -> bytes:
+        """PCM16 at TTS_SR of one phrase: the kept synthesis, or a fresh one (kept for next time)."""
+        pcm = self._filler_pcm.get(text)
+        if pcm is None and self.tts is not None:
+            stream = getattr(self.tts, "synth_stream", None)
+            if stream is not None:
+                pcm = b"".join([c.pcm16 async for c in stream(text) if c.pcm16])
+            else:
+                pcm = (await self.tts.synth(text)).pcm16
+            if pcm:
+                self._filler_pcm[text] = pcm
+        return pcm or b""
+
+    async def _warm_fillers(self) -> None:
+        """Synthesise every filler phrase once, in the background, so the first one starts without waiting for TTS."""
+        try:
+            for text in all_phrases():
+                if self.tts is None:
+                    return
+                await self._filler_audio(text)
+                await asyncio.sleep(0.2)
+        except asyncio.CancelledError:
+            raise
+        except Exception as e:                                       # noqa: BLE001
+            log.warning("filler phrases not cached: %s", e)
+
+    def _release_player(self) -> None:
+        release = getattr(self.player, "release", None)
+        if release is not None:
+            release()
+
+    async def _speak_filler(self, text: str) -> bool:
+        """Play one filler phrase on the player; it stays out of the history and the turn's spoken text."""
+        if self.tts is None:
+            return False
+        pcm = await self._filler_audio(text)
+        if not pcm:
+            return False
+        start = self.player.enqueue(pcm, final=True)
+        self._track_level(start, start + len(pcm) / 2 / TTS_SR)
+        return True
+
     async def _run_tools(self, calls: list[dict]):
         engine = self
 
         class _Timed:
             async def run(self, name, args):
-                t = time.monotonic()
-                try:
-                    out = await engine.tools.run(name, args)
-                except Exception as e:                               # noqa: BLE001
-                    engine._tel_call("tool", name, args, None, time.monotonic() - t, error=str(e)[:200])
-                    raise
-                res = out[0] if isinstance(out, tuple) else out
-                err = res.get("error") if isinstance(res, dict) else None
-                engine._tel_call("tool", name, args, res, time.monotonic() - t,
-                                 error=str(err)[:200] if err else None)
-                return out
+                return await engine._timed_tool(name, args)
         out = await gather_tools(_Timed(), calls)
         self._mark("tools_done", replace=True)
         return out
@@ -288,10 +403,410 @@ class Engine:
             self.emit("caption", caption)
         self.emit("state", s)
         if s == "idle":
+            self._remote_turn = False
             self.emit("level", 0.0)
+
+    # ── Pipecat listening pipeline ───────────────────────────────
+    async def _start_listener(self) -> None:
+        """Switch listening to the Pipecat pipeline; on any failure the legacy path stays in charge."""
+        from .frontend.aec import echo_mode
+        try:
+            software_aec = echo_mode(self.cfg) == "on"
+        except Exception:                                            # noqa: BLE001
+            software_aec = False
+        if software_aec:
+            # Software AEC runs in the legacy front end; the pipeline would only hear raw mic audio.
+            log.info("software echo cancellation is active; listening stays on the legacy path")
+            return
+        from .pipeline.listener import build_listener
+        from .providers.stt_parakeet import ParakeetSTT
+        stt = getattr(self, "stt", None)
+        local = stt if isinstance(stt, ParakeetSTT) else None
+        listener = build_listener(self.cfg, self, fallback=local.transcribe_sync if local else None,
+                                  on_failure=self._listener_failed, on_turn_audio=self._setup_speaker_tag())
+        if listener is None or not await listener.start():
+            log.error("Pipecat listener unavailable; listening stays on the legacy path")
+            self.emit("toast", "Streaming speech recognition unavailable; using the standard listener")
+            return
+        self.listener = listener
+        self.closers.append(listener.stop)
+        log.info("listening through the Pipecat pipeline")
+
+    def _setup_speaker_tag(self):
+        """The turn-audio callback for the listener when SPEAKER_TAG is on, else None."""
+        if not self.cfg.flag("SPEAKER_TAG", False):
+            return None
+        from .brain.speaker_tag import DriveOSScorer, SpeakerTagger
+        from .driver.paths import biometrics_home
+        if self.speaker is None:
+            self.speaker = SpeakerTagger(DriveOSScorer(biometrics_home(self)),
+                                         driver_min=self.cfg.num("SPEAKER_TAG_DRIVER_MIN", 0.5),
+                                         passenger_max=self.cfg.num("SPEAKER_TAG_PASSENGER_MAX", 0.3))
+        tagger = self.speaker
+        return lambda pcm: asyncio.ensure_future(tagger.score(pcm))
+
+    def _listener_failed(self, listener) -> None:
+        """The pipeline stopped processing audio: hand listening back to the legacy path."""
+        if self.listener is not listener:
+            return
+        self.listener = None
+        if listener.stop in self.closers:
+            self.closers.remove(listener.stop)
+        log.error("Pipecat listener failed; listening is back on the legacy path")
+        self.emit("toast", "Streaming speech recognition stopped; using the standard listener")
+        asyncio.ensure_future(listener.stop())
+        self.voice_dropped()
+
+    # ── LiveKit room ─────────────────────────────────────────────
+    async def _start_room(self) -> None:
+        """Join the LiveKit room beside the car audio; the room never blocks or fails startup."""
+        try:
+            from .pipeline.room import build_room
+            room = build_room(self.cfg, self, link_factory=self.room_link_factory)
+            if room is None:
+                return
+            await room.start()
+        except Exception:                                            # noqa: BLE001
+            log.exception("LiveKit room unavailable; the car audio is unaffected")
+            return
+        self.room = room
+        self.closers.append(room.stop)
+
+    # ── session server ───────────────────────────────────────────
+    async def _start_sessions(self) -> None:
+        """Serve remote clients (LAN browsers, same-device apps); a failure here never touches the car."""
+        try:
+            from .server.app import build_server
+            server = build_server(self.cfg, self)
+            if server is None:
+                return
+            await server.start()
+        except Exception:                                            # noqa: BLE001
+            log.exception("session server unavailable; the car audio is unaffected")
+            return
+        self.sessions = server.manager
+        self.closers.append(server.stop)
+
+    def _remote_outputs(self):
+        """Where a copy of the speech goes besides the car speaker: the LiveKit room, the session server."""
+        outs = [o for o in (self.room, self.sessions) if o is not None]
+        if len(outs) > 1:
+            from .server.session import AudioFanout
+            return AudioFanout(*outs)
+        return outs[0] if outs else None
+
+    # ── Pipecat speaking pipeline ────────────────────────────────
+    async def _start_speaker(self) -> None:
+        """Route speech through the Pipecat output pipeline; on any failure the legacy speak path stays."""
+        if self.tts is None:
+            return
+        from .pipeline.speaker import build_speaker
+        brain = self._make_brain()
+        speaker = build_speaker(self.cfg, self, on_failure=self._speaker_failed, speech_end=self._speech_end_stamp,
+                                room=self._remote_outputs(), brain=brain)
+        if speaker is None or not await speaker.start():
+            log.error("Pipecat speaker unavailable; speech stays on the legacy path")
+            self.emit("toast", "Streaming speech output unavailable; using the standard voice path")
+            return
+        if brain is not None:
+            from .flows import flows_enabled
+            flows_on = flows_enabled(self.cfg)
+            brain.context.set_messages(self._messages)
+            brain.flows_own_handlers = flows_on
+            brain.bind_tools()
+            self.brain = brain
+            log.info("LLM_PIPELINE=pipecat: turns without rule actions or a forced tool call run through the Pipecat stages")
+            if flows_on:
+                from .flows import install as install_flows
+                if await install_flows(self, brain) is None:
+                    brain.flows_own_handlers = False
+                    brain._bound = ()
+                    brain.bind_tools()
+        self.pipe_speaker = speaker
+        self.closers.append(speaker.stop)
+        log.info("speaking through the Pipecat pipeline")
+
+    def _make_brain(self):
+        mode = self.cfg.get("LLM_PIPELINE", "engine").lower()
+        if mode != "pipecat":
+            return None
+        if self.sim:
+            log.info("LLM_PIPELINE=pipecat: simulation mode has no provider; the engine loop answers")
+            return None
+        from .pipeline.brain import make_brain
+        return make_brain(self)
+
+    def _speech_end_stamp(self) -> float | None:
+        bridge = getattr(self.listener, "bridge", None)
+        return bridge.take_speech_end() if bridge is not None else None
+
+    def _speaker_failed(self, speaker) -> None:
+        """The pipeline stopped working: hand speech back to the legacy path."""
+        if self.pipe_speaker is not speaker:
+            return
+        self.pipe_speaker = None
+        if speaker.stop in self.closers:
+            self.closers.remove(speaker.stop)
+        self.emit("toast", "Streaming speech output stopped; using the standard voice path")
+        asyncio.ensure_future(speaker.stop())
+
+    def _piped(self) -> bool:
+        sp = self.pipe_speaker
+        return sp is not None and sp.active and self.tts is not None
+
+    def _track_level(self, start: float, end: float) -> None:
+        tasks = self._level_tasks
+        if tasks is not None:
+            tasks[:] = [t for t in tasks if not t.done()]
+            tasks.append(asyncio.ensure_future(self._level_until(start, end)))
+
+    def speaker_chunk(self, chunk) -> None:
+        """One audio chunk of a sentence went to the player: same bookkeeping as the legacy stream path."""
+        self._mark("tts_first_chunk")
+        self._mark("first_audio", at=chunk.start)
+        if chunk.first:
+            if self.state != "speaking":
+                self._set_state("speaking", "")
+            self._spoken += " " + chunk.text
+        self.emit("words", [(w, chunk.start + s, d) for w, s, d in chunk.words])
+        self._track_level(chunk.start, chunk.start + chunk.duration)
+
+    def speaker_error(self, text: str, error: Exception | None, first: bool) -> None:
+        """The provider failed. Before any audio: tell the driver, write the provider off, let the avatar
+        talk silently at a natural pace (as the legacy path does)."""
+        if not first:
+            return
+        if error is not None:
+            self.emit("toast", f"Voice unavailable: {str(error)[:60]}")
+            self.tts = None
+        dur = max(0.8, len(text.split()) / 2.7)
+        start = max(time.monotonic(), self._silent_until)
+        self._silent_until = start + dur
+        if self.state != "speaking":
+            self._set_state("speaking", "")
+        self._spoken += " " + text
+        sp = _SilentSpeech(text, dur)
+        self.emit("words", [(w, start + s, d) for w, s, d in sp.words])
+        self._track_level(start, start + dur)
+
+    def _on_frame_listener(self, frame: np.ndarray) -> None:
+        chunks = self._mic_chunks(frame)
+        if self.state == "listening":
+            self._level_tick += 1
+            if self._level_tick % 2 == 0:
+                self.emit("level", frame_level(frame))
+            if not self._heard_speech and time.monotonic() - self._listen_armed_at > 7.0:
+                self._abort_listen("")
+        playback_db = self.player.level_db if self.player.playing else None
+        for pcm in chunks:
+            self.listener.push_pcm(pcm, playback_db)
+        if (self.state == "listening" and self._heard_speech and not self._utterance_cut
+                and time.monotonic() - self._listen_started > self.vad.cfg.max_utterance_s):
+            self._utterance_cut = True
+            self.listener.end_utterance()
+
+    def accepting_turns(self) -> bool:
+        """Whether speech now could start a turn: mirrors what the bridge does with a speech start."""
+        if self.state == "listening":
+            return True
+        if self.state == "idle":
+            return self.handsfree and self.voice_ok
+        return self.barge_in and self.voice_ok
+
+    def wake_required(self) -> bool:
+        if self._from_tap:
+            return False
+        try:
+            return bool(frontend.wake_required())
+        except Exception:                                            # noqa: BLE001
+            return True
+
+    def voice_started(self, remote: bool = False) -> None:
+        self._user_activity("you spoke")
+        if self.speaker is not None and self.state in ("idle", "listening"):
+            self.speaker.reset()
+        if self.state == "idle":
+            self._remote_turn = remote
+            self._begin_listen(heard=True)
+        elif self.state == "listening":
+            self._heard_speech = True
+
+    def voice_stopped(self) -> None:
+        """Speech ended; recognition is still finishing."""
+        if self.state != "listening":
+            return
+        self._from_tap = False
+        self._span_begin()
+        self._set_state("thinking", "Thinking")
+
+    def voice_barge_in(self, remote: bool = False) -> None:
+        self._user_activity("you spoke")
+        if self._hold_reply(remote):
+            return
+        log.info("barge-in")
+        self._remote_turn = remote
+        asyncio.ensure_future(self._barge_in())
+
+    # ── pause, verify, then resume or cancel ─────────────────────
+    @property
+    def barge_holding(self) -> bool:
+        return self._barge is not None
+
+    def _hold_reply(self, remote: bool = False, onset_t: float = 0.0, own_stt: bool = False) -> bool:
+        """Pause the reply for speech over it and wait for the transcript; False when the reply must be cancelled
+        at once (nothing audible to pause, or verification is off)."""
+        hold = self._barge
+        if hold is not None:                      # the driver kept talking: the verification clock stops
+            if hold.timer is not None:
+                hold.timer.cancel()
+                hold.timer = None
+            hold.stopped = None
+            return True
+        if (self.barge_verify_s <= 0 or self.state != "speaking" or not self.player.playing
+                or not hasattr(self.player, "pause")):
+            return False
+        if not self.player.pause():
+            return False
+        self._barge = hold = BargeHold(remote, onset_t)
+        if own_stt:                                # no listener pipeline: the engine recognises the speech itself
+            self._open_hold_session(hold)
+        hold.paused_at_s = getattr(self.player, "position_s", 0.0)
+        log.info("barge-in: reply paused at %.2fs, waiting for the transcript", hold.paused_at_s)
+        return True
+
+    def _open_hold_session(self, hold: BargeHold) -> None:
+        async def partial(_text: str) -> None:
+            return None
+        hold.session = self.stt.session(partial)
+        if hold.onset_t > 0.0:
+            since = hold.onset_t - self.ONSET_LEAD_S - 1e-6
+            lead = [p for t, p in self._preroll_t if t >= since]
+        else:
+            lead = list(self._preroll)
+        for p in lead:
+            asyncio.ensure_future(hold.session.feed(p))
+
+    def _hold_frame(self, hold: BargeHold, chunks: list[bytes], ev: str | None) -> None:
+        """Legacy mic path while a reply is paused: feed the recogniser, and finish it when the speech ends."""
+        if hold.session is None or hold.finishing:
+            return
+        if ev == "start":
+            self._hold_reply()
+        if not hold.finishing:
+            for pcm in chunks:
+                asyncio.ensure_future(hold.session.feed(pcm))
+        if not hold.finishing and (ev == "end" or time.monotonic() - hold.started > self.vad.cfg.max_utterance_s):
+            hold.finishing = True
+            self.voice_barge_stopped()
+            asyncio.ensure_future(self._hold_finish(hold))
+
+    async def _hold_finish(self, hold: BargeHold) -> None:
+        audio_s = time.monotonic() - hold.started
+        try:
+            text = await hold.session.finish()
+        except Exception as e:                                       # noqa: BLE001
+            log.warning("stt failed on paused speech: %s", e)
+            text = ""
+        if self._barge is hold:
+            self.voice_barge_final(text, audio_s)
+
+    def voice_barge_stopped(self) -> None:
+        """The speech that paused the reply ended; resume if no transcript follows in ``barge_verify_s``."""
+        hold = self._barge
+        if hold is None:
+            return
+        hold.stopped = time.monotonic()
+        if hold.timer is not None:
+            hold.timer.cancel()
+        hold.timer = asyncio.ensure_future(self._barge_expire(hold))
+
+    async def _barge_expire(self, hold: BargeHold) -> None:
+        await asyncio.sleep(self.barge_verify_s)
+        if self._barge is hold:
+            hold.timer = None
+            self._barge_resume(f"no transcript within {self.barge_verify_s:.1f}s")
+
+    def voice_barge_final(self, text: str, audio_s: float | None = None) -> bool:
+        """The transcript of the speech that paused the reply: resume it for a false interruption, else cancel it
+        and answer the text. False when no reply is paused (the caller handles the transcript as a normal turn)."""
+        hold = self._barge
+        if hold is None:
+            return False
+        if hold.timer is not None:
+            hold.timer.cancel()
+            hold.timer = None
+        if is_false_interruption(text, audio_s):
+            self._barge_resume(f"false interruption {text.strip()!r}")
+        else:
+            self._barge = None
+            log.info("barge-in confirmed (%d chars): reply cancelled", len(text.strip()))
+            asyncio.ensure_future(self._barge_commit(text, hold))
+        return True
+
+    def _barge_resume(self, why: str) -> None:
+        hold, self._barge = self._barge, None
+        if hold is None:
+            return
+        held = self.player.resume()
+        log.info("barge-in: reply resumed after %.2fs (%s)", held, why)
+
+    def _drop_hold(self) -> None:
+        hold, self._barge = self._barge, None
+        if hold is not None and hold.timer is not None:
+            hold.timer.cancel()
+
+    async def _barge_commit(self, text: str, hold: BargeHold) -> None:
+        text = self._wake_filtered(text)
+        if text is None:
+            self._barge = hold                     # a request without the wake phrase does not interrupt
+            self._barge_resume("wake phrase missing")
+            return
+        await self._cancel_turn()
+        self._remote_turn = hold.remote
+        self._from_tap = False
+        self._span_begin()
+        self._set_state("thinking", "Thinking")
+        if len(re.sub(r"[^\w]", "", text)) < 2 or not self.voice_respond(text):
+            self.emit("user", {"text": "", "partial": False})
+            self._set_state("idle", "")
+
+    def _wake_filtered(self, text: str) -> str | None:
+        """``text`` without the wake phrase, or None when one is needed and missing. The Pipecat listener's wake gate
+        has already done this for its transcripts."""
+        if self.listener is not None or not self.wake:
+            return text
+        try:
+            needed = bool(frontend.wake_required())
+        except Exception:                                            # noqa: BLE001
+            needed = True
+        if not needed:
+            return text
+        ok, out = WakeMatcher(split_phrases(self.wake)).match(text)
+        return out if ok else None
+
+    def voice_respond(self, text: str) -> bool:
+        """True when ``text`` started a turn."""
+        if self.state == "listening":
+            self.voice_stopped()
+        if self.state != "thinking" or (self._turn is not None and not self._turn.done()):
+            return False                                             # typed or cancelled meanwhile
+        self._mark("stt_done")
+        self.emit("user", {"text": text, "partial": False})
+        self._turn = asyncio.create_task(self._respond(text))
+        return True
+
+    def voice_dropped(self) -> None:
+        if self.state not in ("listening", "thinking") or (self._turn is not None and not self._turn.done()):
+            return
+        self._from_tap = False
+        self.emit("user", {"text": "", "partial": False})
+        self._set_state("idle", "")
 
     # ── audio frames (event-loop thread) ─────────────────────────
     def _on_frame(self, frame: np.ndarray) -> None:
+        if self.listener is not None:
+            self._on_frame_listener(frame)
+            return
         playing = self.player.playing
         ev, level = self.vad.update(frame, self.player.level_db if playing else None)
         chunks = self._mic_chunks(frame)
@@ -325,11 +840,15 @@ class Engine:
                 self._user_activity("you spoke")
                 self._begin_listen(heard=True, onset_t=getattr(self.vad, "last_onset_t", 0.0))
         elif st in ("thinking", "speaking"):
-            if ev == "start" and self.barge_in and self.voice_ok:
-                log.info("barge-in")
+            hold = self._barge
+            if hold is not None:
+                self._hold_frame(hold, chunks, ev)
+            elif ev == "start" and self.barge_in and self.voice_ok:
                 self._user_activity("you spoke")
                 onset = getattr(self.vad, "last_onset_t", 0.0)
-                asyncio.ensure_future(self._barge_in(onset))
+                if not self._hold_reply(self._remote_turn, onset, own_stt=True):
+                    log.info("barge-in")
+                    asyncio.ensure_future(self._barge_in(onset))
 
     CLEAN_MAX_LAG = 10
     ONSET_LEAD_S = 0.3
@@ -376,6 +895,7 @@ class Engine:
     def _begin_listen(self, heard: bool, onset_t: float = 0.0) -> None:
         self._clean_failed = False
         self._from_tap = not heard
+        self._utterance_cut = False
         self._set_state("listening", "Listening")
         self.emit("user", {"text": "", "partial": True})
         self.emit("reply", "")
@@ -385,6 +905,8 @@ class Engine:
         async def partial(text: str) -> None:
             if self.state == "listening":
                 self.emit("user", {"text": text, "partial": True})
+        if self.listener is not None or self._remote_turn:
+            return
         self._listen_session = self.stt.session(partial)
         if onset_t > 0.0:
             since = onset_t - self.ONSET_LEAD_S - 1e-6
@@ -499,7 +1021,10 @@ class Engine:
             self._begin_listen(heard=False)
         elif st == "listening":
             if self._heard_speech:
-                self._end_listen()
+                if self.listener is not None:
+                    self.listener.end_utterance()
+                else:
+                    self._end_listen()
             else:
                 self._abort_listen("")
         else:
@@ -513,7 +1038,7 @@ class Engine:
 
         async def go():
             await self._cancel_turn()
-            if self._listen_session:
+            if self._listen_session or (self.listener is not None and self.state == "listening"):
                 self._abort_listen("")
             self._span_begin()
             self.emit("user", {"text": text, "partial": False})
@@ -555,7 +1080,13 @@ class Engine:
 
     # ── interruption ─────────────────────────────────────────────
     async def _cancel_turn(self) -> None:
+        self._drop_hold()
         self.player.flush()
+        for out in (self.room, self.sessions):
+            if out is not None:
+                out.clear_audio()
+        if self.pipe_speaker is not None:
+            await self.pipe_speaker.interrupt()
         self.emit("lips_stop", None)
         for t in (self._speaker, self._turn):
             if t and not t.done() and t is not asyncio.current_task():
@@ -612,15 +1143,30 @@ class Engine:
         self._set_state("idle", "")
 
     # ── reasoning + speech ───────────────────────────────────────
+    def _route_line(self) -> str:
+        """The active route, whoever started it: a flow or a card button starts one outside the model's history."""
+        agent = getattr(getattr(self, "nav", None), "agent", None)
+        dest = getattr(agent, "dest", None)
+        if not getattr(agent, "active", False) or dest is None:
+            return ""
+        return (f"\nNavigation is active to {getattr(dest, 'name', '') or 'the destination'} right now; "
+                "the guidance and the map are on screen.")
+
     def _system(self, hint: str = "") -> dict:
         v = self.vehicle
-        now = dt.datetime.now()
+        from .tools import local_now
+        now = local_now(v)
         name = self.cfg.get("ASSISTANT_NAME", "Aria")
         units = "metric (km, °C)" if self.cfg.metric else "imperial (miles, °F)"
         return {"role": "system", "content": (
             f"You are {name}, the voice assistant built into a {v.name}. You are talking to the driver "
             f"({self.cfg.get('DRIVER_NAME', 'Driver')}) while they drive.\n"
-            f"Now: {now.strftime('%A %B %-d %Y, %-I:%M %p')}. Car location: {v.place} ({v.lat:.4f},{v.lon:.4f}). "
+            f"Now: {now.strftime('%A %B %-d %Y, %-I:%M %p')}. Car location: "
+            + (f"{v.place} ({v.lat:.4f},{v.lon:.4f}), from the GPS. "
+               if v.fix_state in ("fix", "last") and getattr(v, "place_resolved", False)
+               else f"GPS {v.lat:.4f},{v.lon:.4f}, city not looked up yet (call get_current_location). "
+               if v.fix_state in ("fix", "last")
+               else "unknown, no GPS position yet (call get_current_location; never assume a city). ") +
             f"Battery {v.battery_pct:.0f}% (~{v.range_mi:.0f} mi range). Cabin {v.cabin_temp_f:.0f}°F. Units: {units}.\n"
             "Rules:\n"
             "- Your words are spoken aloud. Reply in 1–2 short sentences (max ~35 words). No lists, markdown, "
@@ -629,10 +1175,20 @@ class Engine:
             "one thing that matters.\n"
             "- Use tools for anything about places, routes, charging, weather, current events or facts that may "
             "have changed. Never invent places, prices, hours or scores.\n"
+            "- For anything about 'here', 'near me', 'my area' or local news, call web_search with local=true "
+            "(news=true for news); to say where the car is, call get_current_location; for the date or time, "
+            "call get_datetime.\n"
             "- For trips use plan_trip; for 'take me to'/'navigate' use navigate_to; for nearby things use "
             "find_places; for general questions use web_search.\n"
-            "- Keep the driver safe: no long readouts, no video, no texting while driving."
-            + "".join("\n" + line for line in self.system_extra) + (("\n" + hint) if hint else ""))}
+            "- Keep the driver safe: no long readouts, no video, no texting while driving.\n"
+            "- The driver's words come from speech recognition and can be misheard. Ignore a garbled greeting "
+            "at the start (the wake phrase, e.g. 'Hey, in homa' or 'Hello Swan'). When a name doesn't match "
+            "anything but sounds like an item, place or option you just showed (e.g. 'Somersault' or "
+            "'SummerShock' for samosa), ask 'Did you mean samosa?' instead of saying it isn't there."
+            + "".join("\n" + line for line in self.system_extra)
+            + self._route_line()
+            + (("\n" + self.speaker.line()) if self.speaker is not None and self.speaker.line() else "")
+            + (("\n" + hint) if hint else ""))}
 
     async def _respond(self, user_text: str) -> None:
         if await self._intercept(user_text):
@@ -649,27 +1205,38 @@ class Engine:
             self.emit("toast", "No LLM configured — add a key to .env")
             self._set_state("idle", "")
             return
+        self.filler.begin()
+        self._said_text = False
         if self._spans is None:
             self._span_begin()
         spans = self._spans
+        planned = None
+        if self._brain_ready():
+            self.emit("card", None)
+            planned = await self._plan_turn(user_text)
+            plan, needs = planned
+            log.info("brain_path=pipecat reason=%s", "tool" if needs else "chat")
+            self.brain.sync_tools()
+            await self.brain.run(turn_idx, card_before, spans, plan, needs, user_text)
+            return
         self._spoken = ""
+        self.short_tts.reset()
         self._speak_q = asyncio.Queue()
         self._speaker = asyncio.create_task(self._speak_loop(self._speak_q))
         shown = ""
         cancelled = False
-        self.emit("card", None)
+        if planned is None:
+            self.emit("card", None)
         hint = ""
         outcomes, subjects, t0, merged = [], {}, time.monotonic(), False
         metric = bool(getattr(self.cfg, "metric", False))
-        try:
-            plan = await self.planner.before(user_text) if self.planner else None
-        except Exception:                                            # noqa: BLE001
-            log.exception("planner failed")
-            plan = None
+        plan, needs = planned if planned is not None else (await self._plan_only(user_text), None)
         compound = bool(plan and plan.kind == "compound")
         if compound:
             hint = COMPOUND_HINT
-        needs, forced, nudged, self._cant = await self._needs_tool(user_text, plan), False, False, False
+        if needs is None:
+            needs = await self._needs_tool(user_text, plan)
+        forced, nudged, self._cant = False, False, False
         self._turn_outcomes = outcomes
         self._cant_call = rules_call(user_text, tool_names(self.tools.schemas))
         self._vet_first = True
@@ -760,7 +1327,7 @@ class Engine:
                     shown = (shown + held) if shown else held.lstrip()
                     self.emit("reply", clean_for_speech(shown))
                     buf = await self._flush_sentences(held)
-                if buf.strip() and not self._cant:
+                if buf.strip() and not self._cant and self.short_tts.admit(buf, active_limit(self)):
                     await self._speak_q.put(buf)
                 if self._cant and not calls and self._cant_call and not forced and not outcomes:
                     forced, self._cant = True, False
@@ -785,6 +1352,7 @@ class Engine:
                 for c in dup:
                     self.messages.append({"role": "tool", "tool_call_id": c["id"], "content": tool_result_json(
                         {"ok": True, "already_done": True})})
+                self._said_text = bool(shown.strip())
                 for c, (result, card, nav) in await self._run_tools(todo):
                     args = self._args(c)
                     result = label_stale(stamp(result))
@@ -817,14 +1385,7 @@ class Engine:
             await self._speaker
         except asyncio.CancelledError:
             cancelled = True
-            # keep what was actually said so the model knows it was cut off
-            said = self._spoken.strip()
-            note = (said + " …(interrupted by the driver)") if said else "(interrupted by the driver)"
-            last = self.messages[-1] if self.messages else {}
-            if last.get("role") == "assistant" and not last.get("tool_calls"):
-                last["content"] = note                     # replace the full reply with what was heard
-            else:
-                self.messages.append({"role": "assistant", "content": note})
+            self._store_interrupted_note()
             raise
         except Exception as e:                                       # noqa: BLE001
             log.exception("turn failed")
@@ -833,15 +1394,48 @@ class Engine:
             self.emit("toast", f"{type(e).__name__}: {str(e)[:120]}")
             self.messages.append({"role": "assistant", "content": "(error)"})
         finally:
-            self._spans = None if self._spans is spans else self._spans
-            self._mark_on(spans, "done")
-            if self.memory:
-                try:
-                    self.memory.record_turn(turn_idx, self.last_card if self.last_card is not card_before else None)
-                except Exception:
-                    log.exception("could not record the turn")
-            if not cancelled and self.state in ("thinking", "speaking"):
-                self._set_state("idle", "")
+            self._finish_turn(spans, turn_idx, card_before, cancelled)
+
+    def _store_interrupted_note(self) -> None:
+        """Keep what was actually said so the model knows it was cut off."""
+        said = self._spoken.strip()
+        note = (said + " …(interrupted by the driver)") if said else "(interrupted by the driver)"
+        last = self.messages[-1] if self.messages else {}
+        if last.get("role") == "assistant" and not last.get("tool_calls"):
+            last["content"] = note                         # replace the full reply with what was heard
+        else:
+            self.messages.append({"role": "assistant", "content": note})
+
+    def _finish_turn(self, spans, turn_idx: int, card_before, cancelled: bool) -> None:
+        self.filler.end()
+        if self._barge is not None:
+            self._drop_hold()
+            self.player.resume()
+        self._spans = None if self._spans is spans else self._spans
+        self._mark_on(spans, "done")
+        if self.memory:
+            try:
+                self.memory.record_turn(turn_idx, self.last_card if self.last_card is not card_before else None)
+            except Exception:
+                log.exception("could not record the turn")
+        if not cancelled and self.state in ("thinking", "speaking"):
+            self._set_state("idle", "")
+
+    # ── Pipecat turn loop routing ────────────────────────────────
+    def _brain_ready(self) -> bool:
+        sp = self.pipe_speaker
+        return self.brain is not None and sp is not None and sp.active and self.tts is not None
+
+    async def _plan_only(self, user_text: str):
+        try:
+            return await self.planner.before(user_text) if self.planner else None
+        except Exception:                                            # noqa: BLE001
+            log.exception("planner failed")
+            return None
+
+    async def _plan_turn(self, user_text: str):
+        plan = await self._plan_only(user_text)
+        return plan, await self._needs_tool(user_text, plan)
 
     def _mark_on(self, spans, name: str) -> None:
         keep, self._spans = self._spans, spans
@@ -884,41 +1478,69 @@ class Engine:
 
     def _vet(self, sentence: str) -> str:
         """Replace a first-sentence 'can't do that' when no tool failed this turn; drop the rest of that reply."""
-        if self._cant:
-            return ""
-        if self._vet_first and not self._turn_outcomes:
-            self._vet_first = False
-            if (self._cant_call and cant_first(sentence)
-                    and not (self.planner and self.planner.seen(*self._cant_call))):
-                self._cant = True
-                return LET_ME_TRY
-        return sentence
+        out, self._cant, self._vet_first = vet_sentence(
+            sentence, cant=self._cant, first=self._vet_first, outcomes=bool(self._turn_outcomes),
+            cant_call=self._cant_call, seen=lambda call: bool(self.planner and self.planner.seen(*call)))
+        return out
 
     async def _flush_sentences(self, buf: str) -> str:
         """Queue every complete sentence in buf (merging very short ones); return the rest."""
-        pos = 0
-        while True:
-            m = SENT_BOUNDARY.search(buf, pos)
-            if not m:
-                break
-            cut = m.end()
-            if len(buf[:cut].strip()) < 14:          # "Sure." — wait and merge with the next
-                pos = cut
-                continue
-            if out := self._vet(buf[:cut]):
+        sentences, rest = split_sentences(buf)
+        for sentence in sentences:
+            if (out := self._vet(sentence)) and self.short_tts.admit(out, active_limit(self)):
                 await self._speak_q.put(out)
-            buf, pos = buf[cut:], 0
-        if len(buf) > 220 and "," in buf[60:]:        # very long clause: split at last comma
-            i = buf.rfind(",") + 1
-            if out := self._vet(buf[:i]):
-                await self._speak_q.put(out)
-            buf = buf[i:]
-        return buf
+        return rest
+
+    OUT_OF_TURN_WAIT_S = 30.0
+
+    async def _speak_out_of_turn(self, q: asyncio.Queue) -> None:
+        """Speech outside a turn (a payment line, a job follow-up, a nav cue, a retry prompt) on the Pipecat loop.
+
+        Each utterance goes to the speaker pipeline as one ``TTSSpeakFrame`` and stays out of the model's history
+        (the caller decides whether it is remembered). Utterances play one at a time in the order they were asked
+        for, and one asked for while a turn is running waits for the turn to end, so it never lands between the
+        turn's sentences. A barge-in drops it like any other speech."""
+        from .pipeline.tool_handlers import IN_TURN
+        sp = self.pipe_speaker
+        if self._oot_lock is None:
+            self._oot_lock = asyncio.Lock()
+        in_turn = IN_TURN.get()
+        async with (contextlib.nullcontext() if in_turn else self._oot_lock):     # the turn's own speech never queues behind others
+            brain = self.brain
+            if brain is not None and brain.running and not in_turn and not await brain.wait_free(self.OUT_OF_TURN_WAIT_S):
+                log.warning("out-of-turn speech spoken over a turn that did not end in %.0fs", self.OUT_OF_TURN_WAIT_S)
+            if not self._piped():                                    # the pipeline failed while this waited
+                return await self._speak_loop_legacy(q)
+            epoch = sp.interrupts
+            pending: list[asyncio.Task] = []
+            if not in_turn:                                          # inside a turn the turn's own level tasks stay
+                self._level_tasks, self._silent_until = pending, 0.0
+            try:
+                while (sentence := await q.get()) is not None:
+                    if text := clean_for_speech(sentence):
+                        await sp.say(text)
+                if in_turn:                                          # the turn's own sentence stays open until it returns
+                    return
+                await sp.wait_done()
+                while sp.interrupts == epoch and (self.player.playing or any(not t.done() for t in pending)):
+                    await asyncio.sleep(0.05)
+            finally:
+                if self._level_tasks is pending:
+                    self._level_tasks = None
+                for t in pending:
+                    t.cancel()
 
     async def _speak_loop(self, q: asyncio.Queue) -> None:
+        """Speak what the queue holds, until it yields None. Outside a turn on the Pipecat loop it is queued behind the turn."""
+        if getattr(self, "brain", None) is not None and self._brain_ready():
+            return await self._speak_out_of_turn(q)
+        await self._speak_loop_legacy(q)
+
+    async def _speak_loop_legacy(self, q: asyncio.Queue) -> None:
         """Synthesise sentences in order; synthesis of N+1 overlaps playback of N."""
         pending: list[asyncio.Task] = []
         silent_until = 0.0
+        self._level_tasks, self._silent_until = pending, 0.0
         try:
             while True:
                 sentence = await q.get()
@@ -926,6 +1548,9 @@ class Engine:
                     break
                 text = clean_for_speech(sentence)
                 if not text:
+                    continue
+                if self._piped():
+                    await self.pipe_speaker.say(text)
                     continue
                 stream = self._synth_stream(text)
                 if stream is not None:
@@ -935,7 +1560,7 @@ class Engine:
                 speech = await self._synth(text)
                 self._mark("tts_first_chunk")
                 if speech.pcm16:
-                    start = self.player.enqueue(speech.pcm16)
+                    start = self.player.enqueue(speech.pcm16, final=True)
                     self._mark("first_audio", at=start)
                 else:
                     start = max(time.monotonic(), silent_until)
@@ -947,10 +1572,13 @@ class Engine:
                 pending = [t for t in pending if not t.done()]
                 pending.append(asyncio.ensure_future(self._level_until(start, start + speech.duration)))
             # drain
+            if self.pipe_speaker is not None and self.pipe_speaker.active:
+                await self.pipe_speaker.wait_done()
             while self.player.playing or any(not t.done() for t in pending):
                 await asyncio.sleep(0.05)
         finally:
-            for t in pending:
+            piped, self._level_tasks = self._level_tasks or [], None
+            for t in [*pending, *piped]:
                 t.cancel()
 
     def _synth_stream(self, text: str):
@@ -995,6 +1623,7 @@ class Engine:
             pending.append(asyncio.ensure_future(self._level_until(start, start + dur)))
             return start + dur
         finally:
+            self._release_player()
             aclose = getattr(stream, "aclose", None)
             if aclose:
                 await aclose()
@@ -1038,6 +1667,18 @@ class Engine:
             f"DTEND:{f(end)}", f"SUMMARY:{p.get('title', 'Trip')}", f"LOCATION:{p.get('location', '')}",
             f"DESCRIPTION:{p.get('when', '')}", "END:VEVENT", "END:VCALENDAR", ""]))
         return path
+
+
+class BargeHold:
+    """Speech over the reply while it is paused, waiting for its transcript."""
+
+    def __init__(self, remote: bool, onset_t: float, session=None) -> None:
+        self.remote, self.onset_t, self.session = remote, onset_t, session
+        self.started = time.monotonic()
+        self.stopped: float | None = None        # when the speech ended; the verification timeout counts from here
+        self.timer: asyncio.Task | None = None
+        self.paused_at_s = 0.0                   # playback position when it paused
+        self.finishing = False                   # engine-side recognition: the speech ended, the text is on its way
 
 
 class _SilentSpeech(Speech):

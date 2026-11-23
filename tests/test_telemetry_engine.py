@@ -80,3 +80,26 @@ def test_broken_telemetry_does_not_break_turn():
 def test_missing_telemetry_is_fine():
     out = asyncio.run(run_turn(None))
     assert "card" in out
+
+
+def test_a_tool_turn_reaches_telemetry_on_both_loops(brain):
+    from respond_rig import ScriptedLLM, Telemetry, call, run, text
+    from cabin.telemetry.spans import TurnSpans
+
+    records = []
+
+    class Tel(Telemetry):
+        def __init__(self):
+            super().__init__()
+            self.spans = []
+
+        def turn(self):
+            self.spans.append(TurnSpans("t", on_done=records.append))
+            return self.spans[-1]
+    rig = brain(llm=ScriptedLLM([call("get_datetime")], [text("It is noon.")]))
+    tel = rig.eng.telemetry = Tel()
+    run(rig.turn("tell me something"))
+    assert [t[0] for t in tel.tools] == ["get_datetime"] and tel.tools[0][3] >= 0
+    m = tel.spans[0]._marks
+    assert m["speech_end"] <= m["first_token"] <= m["tools_done"] <= m["done"]
+    assert len(tel.llms) == 2 and records and records[0]["tools_ms"] is not None

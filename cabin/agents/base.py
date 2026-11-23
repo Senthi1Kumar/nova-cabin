@@ -4,6 +4,7 @@ from __future__ import annotations
 import asyncio
 import datetime as dt
 import logging
+from collections.abc import Awaitable, Callable
 from dataclasses import asdict, dataclass, field
 
 log = logging.getLogger("agents")
@@ -19,6 +20,21 @@ def now_iso() -> str:
 class AgentRequest:
     request: str
     context: dict = field(default_factory=dict)
+    progress: Callable[[str], Awaitable[None]] | None = None   # set when run as a background job
+    budget_s: float | None = None                              # the job's time budget, when run as a job
+
+    @property
+    def is_job(self) -> bool:
+        return self.progress is not None
+
+    async def report(self, text: str) -> None:
+        """Tell the caller what the agent is doing now; a no-op outside a background job."""
+        if self.progress is None:
+            return
+        try:
+            await self.progress(text)
+        except Exception:                                            # noqa: BLE001
+            log.debug("progress report dropped", exc_info=True)
 
 
 @dataclass
@@ -55,14 +71,20 @@ class Agent:
         cfg = getattr(self.engine, "cfg", None)
         return cfg.num("AGENT_TIMEOUT_S", DEFAULT_TIMEOUT_S) if cfg is not None else DEFAULT_TIMEOUT_S
 
+    def wants_job(self, request: AgentRequest) -> bool:
+        """Whether this request is long-running enough to run as a background job when the agent is
+        configured for job mode. The default is yes; an agent with fast and slow requests narrows it."""
+        return True
+
     async def execute(self, request: AgentRequest) -> tuple[dict, str]:
         raise NotImplementedError
 
-    async def run(self, request: AgentRequest) -> AgentResult:
+    async def run(self, request: AgentRequest, timeout_s: float | None = None) -> AgentResult:
+        budget = self.timeout_s if timeout_s is None else timeout_s
         try:
-            data, summary = await asyncio.wait_for(self.execute(request), self.timeout_s)
+            data, summary = await asyncio.wait_for(self.execute(request), budget)
         except TimeoutError:
-            log.warning("agent %s timed out after %.1fs", self.name, self.timeout_s)
+            log.warning("agent %s timed out after %.1fs", self.name, budget)
             return AgentResult(self.name, False, error="timeout")
         except asyncio.CancelledError:
             raise

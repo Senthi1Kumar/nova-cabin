@@ -2,15 +2,11 @@
 import asyncio
 import datetime as dt
 import json
-from pathlib import Path
-from types import SimpleNamespace
 
-from cabin.brain import NUDGE, Planner, label_stale, needs_tool, stamp
+from respond_rig import run, said
+
+from cabin.brain import NUDGE, label_stale, needs_tool, stamp
 from cabin.brain.freshness import PROMPT_LINE
-from cabin.config import Settings
-from cabin.engine import Engine
-
-ROOT = Path(__file__).resolve().parents[1]
 SCHEMAS = [{"type": "function", "function": {"name": n}} for n in
            ("shop_find_places", "find_places", "get_weather", "navigate_to", "shop_view_cart")]
 
@@ -30,74 +26,62 @@ class TextOnly:
             yield "text", self.text
 
 
-def _engine(llm, schemas=SCHEMAS):
-    cfg = Settings.load(ROOT / "tests" / "empty.env")
-    eng = Engine(cfg, lambda k, v: None, Path.home() / ".cache" / "nova-cabin" / "test", sim=True)
-    eng.messages, eng.llm, eng.ran = [], llm, []
-
-    async def run(name, args):
-        eng.ran.append((name, args))
-        return {"results": [{"name": "CVS"}]}, None, None
-    eng.tools = SimpleNamespace(schemas=schemas, captions={}, run=run)
-    eng.planner = Planner(eng)
-    eng.spoken = []
-
-    async def speak(q):
-        while (s := await q.get()) is not None:
-            eng.spoken.append(s)
-    eng._speak_loop = speak
-    return eng
+async def found(name, args):
+    return {"results": [{"name": "CVS"}]}, None, None
 
 
-def test_no_tool_turn_is_retried_once_then_rules():
-    eng = _engine(TextOnly())
-    asyncio.run(eng._respond("find a pharmacy"))
-    assert NUDGE not in eng.llm.systems[0] and NUDGE in eng.llm.systems[1]
-    assert eng.ran == [("shop_find_places", {"category": "pharmacy"})]
-    assert "there is one nearby" not in " ".join(eng.spoken)
+def _rig(brain, llm, schemas=SCHEMAS, run=found, **kw):
+    return brain(llm=llm, schemas=schemas, planner=True, run=run, **kw)
 
 
-def test_rules_fall_back_to_find_places_without_shop_tool():
-    eng = _engine(TextOnly(), [s for s in SCHEMAS if s["function"]["name"] != "shop_find_places"])
-    asyncio.run(eng._respond("find a pharmacy"))
-    assert eng.ran == [("find_places", {"query": "pharmacy"})]
+def test_no_tool_turn_is_retried_once_then_rules(brain):
+    rig = _rig(brain, TextOnly())
+    run(rig.turn("find a pharmacy"))
+    assert NUDGE not in rig.llm.systems[0] and NUDGE in rig.llm.systems[1]
+    assert rig.tool_calls == [("shop_find_places", {"category": "pharmacy"})]
+    assert "there is one nearby" not in " ".join(said(rig))
 
 
-def test_cant_do_requires_tool_error():
-    eng = _engine(TextOnly("I can't do that. Sorry."))
-    asyncio.run(eng._respond("find a pharmacy"))
-    said = " ".join(eng.spoken)
-    assert "can't" not in said and "Let me try that." in said
-    assert eng.ran == [("shop_find_places", {"category": "pharmacy"})]
+def test_rules_fall_back_to_find_places_without_shop_tool(brain):
+    rig = _rig(brain, TextOnly(), [s for s in SCHEMAS if s["function"]["name"] != "shop_find_places"])
+    run(rig.turn("find a pharmacy"))
+    assert rig.tool_calls == [("find_places", {"query": "pharmacy"})]
 
 
-def test_cant_is_allowed_after_a_tool_error():
+def test_cant_do_requires_tool_error(brain):
+    rig = _rig(brain, TextOnly("I can't do that. Sorry."))
+    run(rig.turn("find a pharmacy"))
+    spoken = " ".join(said(rig))
+    assert "can't" not in spoken and "Let me try that." in spoken
+    assert rig.tool_calls == [("shop_find_places", {"category": "pharmacy"})]
+
+
+def test_cant_is_allowed_after_a_tool_error(brain):
     class Fails(TextOnly):
         async def stream(self, messages, tools):
             if not any(m.get("role") == "tool" for m in messages):
                 yield "tool_calls", [{"id": "a", "name": "find_places", "arguments": json.dumps({"query": "x"})}]
             else:
                 yield "text", "I can't reach the places service right now."
-    eng = _engine(Fails())
 
-    async def run(name, args):
+    async def broken(name, args):
         return {"error": "places down"}, None, None
-    eng.tools.run = run
-    asyncio.run(eng._respond("find a pharmacy"))
-    assert "can't reach" in " ".join(eng.spoken)
+    rig = _rig(brain, Fails(), run=broken)
+    run(rig.turn("find a pharmacy"))
+    assert "can't reach" in " ".join(said(rig))
 
 
-def test_unmapped_request_asks_one_question():
-    eng = _engine(TextOnly("I cannot help with that."))
-    asyncio.run(eng._respond("is there any news about the thing"))
-    assert eng.ran == [] and "Which place do you mean?" in " ".join(eng.spoken)
-    assert "cannot" not in " ".join(eng.spoken)
+def test_unmapped_request_asks_one_question(brain):
+    rig = _rig(brain, TextOnly("I cannot help with that."))
+    run(rig.turn("is there any news about the thing"))
+    assert rig.tool_calls == [] and "Which place do you mean?" in " ".join(said(rig))
+    assert "cannot" not in " ".join(said(rig))
 
 
-def test_chat_turn_is_untouched():
-    eng = _engine(TextOnly("Glad to hear it."))
-    asyncio.run(eng._respond("thanks"))
-    assert eng.llm.rounds == 1 and eng.ran == [] and "Glad to hear it." in " ".join(eng.spoken)
+def test_chat_turn_is_untouched(brain):
+    rig = _rig(brain, TextOnly("Glad to hear it."))
+    run(rig.turn("thanks"))
+    assert len(rig.llm.systems) == 1 and rig.tool_calls == [] and "Glad to hear it." in " ".join(said(rig))
 
 
 def test_needs_tool_rules_and_judge_seam():
@@ -125,16 +109,12 @@ def test_stale_results_labelled():
     assert stamp(old, now)["as_of"] == old["as_of"]
 
 
-def test_engine_stamps_results_and_prompt_line():
-    async def go():
-        eng = _engine(TextOnly())
-        eng.system_extra.append(PROMPT_LINE)
-        await eng._respond("find a pharmacy")
-        return eng
-    eng = asyncio.run(go())
-    tool_msgs = [json.loads(m["content"]) for m in eng.messages if m["role"] == "tool"]
-    assert tool_msgs and "as_of" in tool_msgs[0]
-    assert "as_of" in eng.llm.systems[0]
+def test_engine_stamps_results_and_prompt_line(brain):
+    rig = _rig(brain, TextOnly(), extra=[PROMPT_LINE])
+    run(rig.turn("find a pharmacy"))
+    results = [json.loads(m["content"]) for m in rig.messages if m["role"] == "tool"]
+    assert results and "as_of" in results[0]
+    assert "as_of" in rig.llm.systems[0]
 
 
 import pytest
@@ -146,7 +126,7 @@ def test_chat_phrases_do_not_need_a_tool(text):
     assert not asyncio.run(needs_tool(text))
 
 
-def test_zero_result_then_cant_is_spoken_without_second_tool_call():
+def test_zero_result_then_cant_is_spoken_without_second_tool_call(brain):
     class ZeroThenCant(TextOnly):
         async def stream(self, messages, tools):
             if not any(m.get("role") == "tool" for m in messages):
@@ -154,17 +134,15 @@ def test_zero_result_then_cant_is_spoken_without_second_tool_call():
                                       "arguments": json.dumps({"category": "pharmacy"})}]
             else:
                 yield "text", "I can't find any pharmacies nearby."
-    eng = _engine(ZeroThenCant())
 
-    async def run(name, args):
-        eng.ran.append((name, args))
+    async def empty(name, args):
         return {"results": []}, None, None
-    eng.tools.run = run
-    asyncio.run(eng._respond("find a pharmacy"))
-    assert len(eng.ran) == 1 and "can't find any pharmacies" in " ".join(eng.spoken)
+    rig = _rig(brain, ZeroThenCant(), run=empty)
+    run(rig.turn("find a pharmacy"))
+    assert len(rig.tool_calls) == 1 and "can't find any pharmacies" in " ".join(said(rig))
 
 
-def test_cant_with_tool_calls_does_not_silence_next_round():
+def test_cant_with_tool_calls_does_not_silence_next_round(brain):
     class CantAndCall(TextOnly):
         async def stream(self, messages, tools):
             if not any(m.get("role") == "tool" for m in messages):
@@ -172,6 +150,6 @@ def test_cant_with_tool_calls_does_not_silence_next_round():
                 yield "tool_calls", [{"id": "a", "name": "find_places", "arguments": json.dumps({"query": "x"})}]
             else:
                 yield "text", "Here is what I found nearby."
-    eng = _engine(CantAndCall())
-    asyncio.run(eng._respond("find a coffee shop"))
-    assert "Here is what I found nearby." in " ".join(eng.spoken)
+    rig = _rig(brain, CantAndCall())
+    run(rig.turn("find a coffee shop"))
+    assert "Here is what I found nearby." in " ".join(said(rig))

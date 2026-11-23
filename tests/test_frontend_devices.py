@@ -63,7 +63,7 @@ def test_reference_tap_matches_played_samples(monkeypatch):
     t = np.arange(int(0.3 * audio.MIC_SR)) / audio.MIC_SR
     tone = (0.5 * np.sin(2 * np.pi * 1000 * t)).astype(np.float32)
     t_call = time.monotonic()
-    start = p.enqueue(audio.to_pcm16(tone), sr=audio.MIC_SR)
+    start = p.enqueue(audio.to_pcm16(tone), sr=audio.MIC_SR, final=True)
     assert abs((start - t_call) - p.reference_delay_s) < 0.02
     time.sleep(0.7)
     now = time.monotonic()

@@ -4,6 +4,7 @@ from __future__ import annotations
 import datetime as dt
 
 from .base import Agent, AgentRequest
+from .jobs import AgentJobs
 from .nav import NavigationAgent
 from .registry import AgentRegistry
 from .research import ResearchAgent
@@ -27,6 +28,17 @@ class TimeAgent(Agent):
 def install(engine) -> None:
     registry = AgentRegistry(engine)
     engine.agents = registry
+    jobs = AgentJobs(engine)
+    engine.agent_jobs = jobs
+
+    async def cancel_job(payload: dict) -> None:
+        await jobs.cancel(str((payload or {}).get("job_id", "")))
+
+    handlers, closers = getattr(engine, "action_handlers", None), getattr(engine, "closers", None)
+    if handlers is not None:
+        handlers["job_cancel"] = cancel_job
+    if closers is not None:
+        closers.append(jobs.close)
     registry.register(TimeAgent(engine))
     registry.register(NavigationAgent(engine))
     registry.register(SalesAgent(engine))

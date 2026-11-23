@@ -7,6 +7,12 @@ map (the driver loses the map last). Each level releases once the temperature is
 active: ``map_service_off`` (stop the map service), ``avatar_30fps`` (cap the avatar at 30 fps),
 ``short_tts`` (limit sentences to ``engine.short_tts_max_words`` words). All are False when cool.
 
+Consumers: the map service and live map read ``map_service_off``, the avatar reads ``avatar_30fps``, the
+Pipecat listener reads the level for its fallback recogniser. ``short_tts`` shortens the spoken part of a model
+reply on both turn loops (``brain/short_tts.py``: the engine's ``_flush_sentences``, the Pipecat ``ShortTTSGate``):
+speech ends at the sentence in which the spoken word count reaches ``short_tts_max_words``. The reply text on
+screen and in the history stays whole, and out-of-turn speech is never shortened.
+
 The ``("thermal", {"level", "temp_c", "throttled", "active"})`` event is emitted on every sample,
 not only when the level changes; ``throttled`` is the hex string reported by
 ``vcgencmd get_throttled`` (``"0x0"`` when unavailable) and ``active`` lists the engaged steps.
@@ -51,6 +57,11 @@ def parse_levels(raw: str) -> tuple[float, float, float]:
     if len(vals) != 3 or list(vals) != sorted(vals):
         return DEFAULT_LEVELS
     return vals  # type: ignore[return-value]
+
+
+def thermal_level(flags: dict[str, bool]) -> int:
+    """How many steps of the ladder are engaged in ``flags`` (the level the ladder is at)."""
+    return sum(1 for name in STEPS if flags.get(name))
 
 
 def _flags() -> dict[str, bool]:

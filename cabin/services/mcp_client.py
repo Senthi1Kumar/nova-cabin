@@ -13,6 +13,7 @@ log = logging.getLogger("mcp")
 PROTOCOL_VERSION = "2024-11-05"
 DEFAULT_TIMEOUT_S = 8.0
 KILL_GRACE_S = 1.0
+STREAM_LIMIT = 8 * 1024 * 1024      # one JSON-RPC line; a search result can far exceed asyncio's 64 KiB default
 
 
 class McpError(RuntimeError):
@@ -44,18 +45,20 @@ class McpClient:
         self.env = env
         self.timeout_s = timeout_s
 
-    async def call(self, tool: str, args: dict) -> dict:
+    async def call(self, tool: str, args: dict, timeout_s: float | None = None) -> dict:
+        budget = self.timeout_s if timeout_s is None else timeout_s
         try:
-            return await asyncio.wait_for(self._session(tool, args), self.timeout_s)
+            return await asyncio.wait_for(self._session(tool, args), budget)
         except TimeoutError as e:
-            raise McpError(f"MCP call '{tool}' timed out after {self.timeout_s:g}s") from e
+            raise McpError(f"MCP call '{tool}' timed out after {budget:g}s") from e
 
     async def _session(self, tool: str, args: dict) -> dict:
         env = {**os.environ, **(self.env or {})}
         try:
             proc = await asyncio.create_subprocess_exec(
                 *self.cmd, stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE,
-                stderr=asyncio.subprocess.DEVNULL, env=env, start_new_session=True)
+                stderr=asyncio.subprocess.DEVNULL, env=env, start_new_session=True,
+                limit=STREAM_LIMIT)
         except OSError as e:
             raise McpError(f"cannot start MCP server: {type(e).__name__}") from e
         try:
@@ -79,7 +82,10 @@ class McpClient:
     async def _request(self, proc, rid: int, method: str, params: dict) -> dict:
         await self._send(proc, {"jsonrpc": "2.0", "id": rid, "method": method, "params": params})
         while True:
-            line = await proc.stdout.readline()
+            try:
+                line = await proc.stdout.readline()
+            except ValueError as e:                  # a line longer than STREAM_LIMIT
+                raise McpError("MCP response line too long") from e
             if not line:
                 raise McpError("MCP server closed the stream")
             try:

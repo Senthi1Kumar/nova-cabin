@@ -265,3 +265,29 @@ def test_cart_photo_uses_the_open_menu_when_the_place_is_not_in_the_catalogue():
     assert card._photo_for(SimpleNamespace(item_id="latte")) == "photo"
     shop.menu = None
     assert card._photo_for(SimpleNamespace(item_id="latte")) == ""
+
+
+def test_checkout_below_the_card_minimum_keeps_the_cart_and_tells_the_model(loaded):
+    class MinimumPayment(FakePayment):
+        async def begin(self, cart):
+            self.carts.append(cart)
+            return {"status": "below_minimum", "message": "The minimum card payment is ₹50.00.",
+                    "instruction": "Ask whether to add something."}
+    e = FakeEngine(payment=MinimumPayment())
+    e.shop.catalog = loaded
+    first_coffee(e)
+    call(e, "shop_open_place", place_id=e.shop.results[0].id)
+    call(e, "shop_add_to_cart", item_id=next(i for i in e.shop.menu.items if i.available).id)
+    res, card, _ = call(e, "shop_request_checkout")
+    assert res["status"] == "below_minimum" and "₹50" in res["message"]
+    assert e.shop.view != "checkout" and e.shop.cart is not None and card
+
+
+def test_refresh_summary_rewrites_the_shop_line(eng):
+    first_coffee(eng)
+    call(eng, "shop_open_place", place_id=eng.shop.results[0].id)
+    call(eng, "shop_add_to_cart", item_id=next(i for i in eng.shop.menu.items if i.available).id)
+    assert "cart at" in eng.system_extra[0]
+    eng.shop.clear()                                         # emptied from outside, as a payment does
+    eng.commerce.refresh_summary()
+    assert "cart empty" in eng.system_extra[0]

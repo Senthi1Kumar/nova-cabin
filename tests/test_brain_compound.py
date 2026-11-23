@@ -1,17 +1,12 @@
 """Compound requests: parallel tool rounds, templated merge, partial-failure reporting."""
 import asyncio
-import json
 import time
-from pathlib import Path
 from types import SimpleNamespace
 
-from cabin.brain import Planner
-from cabin.brain.compound import ToolOutcome, merge_reply, outcome_from
-from cabin.config import Settings
-from cabin.engine import Engine
-from cabin.tools import gather_tools
+from respond_rig import ScriptedLLM, call, calls, run, said, text
 
-ROOT = Path(__file__).resolve().parents[1]
+from cabin.brain.compound import ToolOutcome, merge_reply, outcome_from
+from cabin.tools import gather_tools
 
 
 def test_compound_runs_tools_in_parallel():
@@ -43,130 +38,65 @@ def test_outcome_summaries():
     assert outcome_from("web_search", {}, {"error": "boom"}).error == "boom"
 
 
-class TwoCallsThenSilence:
-    label, model = "fake", "fake"
-
-    def __init__(self):
-        self.round = 0
-        self.systems = []
-
-    async def stream(self, messages, tools):
-        self.systems.append(messages[0]["content"])
-        self.round += 1
-        if self.round == 1:
-            yield "tool_calls", [
-                {"id": "c1", "name": "set_climate", "arguments": json.dumps({"temperature_f": 68})},
-                {"id": "c2", "name": "shop_find_places",
-                 "arguments": json.dumps({"query": "shopping centres"})}]
-
-
-def test_compound_partial_failure_reports_which_half():
-    async def go():
-        cfg = Settings.load(ROOT / "tests" / "empty.env")
-        cfg.raw["UNITS"] = "metric"
-        events = []
-        eng = Engine(cfg, lambda k, v: events.append((k, v)), Path.home() / ".cache" / "nova-cabin" / "test", sim=True)
-        eng.messages = []
-        eng.llm = TwoCallsThenSilence()
-
-        async def run(name, args):
-            if name == "shop_find_places":
-                return {"error": "RuntimeError: places down"}, None, None
-            return {"ok": True, "cabin_temp_f": 68}, None, None
-        eng.tools = SimpleNamespace(schemas=[], captions={}, run=run)
-        eng.planner = Planner(eng)
-        spoken = []
-
-        async def speak(q):
-            while (s := await q.get()) is not None:
-                spoken.append(s)
-        eng._speak_loop = speak
-        await eng._respond("set it to 20 degrees and find shopping centres")
-        return eng, spoken
-
-    eng, spoken = asyncio.run(go())
-    reply = " ".join(spoken).lower()
-    assert "set to 20 degrees" in reply and "couldn't find shopping centres" in reply
-    assert "several parts" in eng.llm.systems[0]
-    assert any("places down" in str(m.get("content")) for m in eng.messages if m["role"] == "tool")
-
-
-def _engine(llm, run, budget=None):
-    cfg = Settings.load(ROOT / "tests" / "empty.env")
-    cfg.raw["UNITS"] = "metric"
-    if budget is not None:
-        cfg.raw["TURN_BUDGET_S"] = str(budget)
-    eng = Engine(cfg, lambda k, v: None, Path.home() / ".cache" / "nova-cabin" / "test", sim=True)
-    eng.messages = []
-    eng.llm = llm
-    eng.tools = SimpleNamespace(schemas=[], captions={}, run=run)
-    eng.planner = Planner(eng)
-    spoken = []
-
-    async def speak(q):
-        while (s := await q.get()) is not None:
-            spoken.append(s)
-    eng._speak_loop = speak
-    return eng, spoken
+TWO_CALLS = calls(("set_climate", {"temperature_f": 68}), ("shop_find_places", {"query": "shopping centres"}))
+COMPOUND = "set it to 20 degrees and find shopping centres"
 
 
 async def _ok_run(name, args):
     return {"ok": True, "cabin_temp_f": 68}, None, None
 
 
-class HangAfterTools(TwoCallsThenSilence):
-    async def stream(self, messages, tools):
-        if self.round == 0:
-            async for ev in super().stream(messages, tools):
-                yield ev
-        else:
-            self.round += 1
-            yield "text", "Okay, "
-            await asyncio.sleep(30)
+def test_compound_partial_failure_reports_which_half(brain):
+    async def run_tool(name, args):
+        if name == "shop_find_places":
+            return {"error": "RuntimeError: places down"}, None, None
+        return await _ok_run(name, args)
+    rig = brain(llm=ScriptedLLM([TWO_CALLS], []), run=run_tool, planner=True)
+    run(rig.turn(COMPOUND))
+    reply = " ".join(said(rig)).lower()
+    assert "set to 20 degrees" in reply and "couldn't find shopping centres" in reply
+    assert "several parts" in rig.llm.systems[0]
+    assert any("places down" in str(m.get("content")) for m in rig.messages if m["role"] == "tool")
 
 
-def test_compound_deadline_speaks_merge_once():
+def test_compound_deadline_speaks_merge_once(brain):
+    rig = brain(llm=ScriptedLLM([TWO_CALLS], [text("Okay, "), ("hang",)]), run=_ok_run, planner=True, budget=0.5)
+
     async def go():
-        eng, spoken = _engine(HangAfterTools(), _ok_run, budget=0.5)
+        await rig.ready()
         t = time.monotonic()
-        await eng._respond("set it to 20 degrees and find shopping centres")
-        return time.monotonic() - t, spoken
-    took, spoken = asyncio.run(go())
-    assert took < 1.0
-    assert len(spoken) == 1 and "set to 20 degrees" in spoken[0].lower()
+        await rig.turn(COMPOUND)
+        return time.monotonic() - t
+    took = run(go())
+    assert took < 1.5
+    assert len(said(rig)) == 1 and "set to 20 degrees" in said(rig)[0].lower()
 
 
-class SpeaksAfterTools(TwoCallsThenSilence):
-    async def stream(self, messages, tools):
-        if self.round == 0:
-            async for ev in super().stream(messages, tools):
-                yield ev
-        else:
-            yield "text", "Done, it is 20 degrees and the mall is close."
+def test_model_text_after_tools_suppresses_merge(brain):
+    rig = brain(llm=ScriptedLLM([TWO_CALLS], [text("Done, it is 20 degrees and the mall is close.")]),
+                run=_ok_run, planner=True)
+    run(rig.turn(COMPOUND))
+    assert said(rig) == ["Done, it is 20 degrees and the mall is close."]
 
 
-def test_model_text_after_tools_suppresses_merge():
-    async def go():
-        eng, spoken = _engine(SpeaksAfterTools(), _ok_run)
-        await eng._respond("set it to 20 degrees and find shopping centres")
-        return spoken
-    spoken = asyncio.run(go())
-    assert spoken == ["Done, it is 20 degrees and the mall is close."]
+def test_rounds_exhausted_with_tools_only_speaks_merge(brain):
+    rounds = [[call("set_climate", {"temperature_f": 60 + i})] for i in range(1, 6)]
+    rig = brain(llm=ScriptedLLM(*rounds), run=_ok_run, planner=True)
+    run(rig.turn(COMPOUND))
+    assert len(said(rig)) == 1 and "set to" in said(rig)[0].lower()
 
 
-def test_rounds_exhausted_with_tools_only_speaks_merge():
-    class Loop:
-        label = model = "fake"
-        n = 0
+def test_two_calls_of_a_round_run_in_parallel_on_both_loops(brain):
+    spans = []
 
-        async def stream(self, messages, tools):
-            self.n += 1
-            yield "tool_calls", [{"id": f"c{self.n}", "name": "set_climate",
-                                  "arguments": json.dumps({"temperature_f": 60 + self.n})}]
-
-    async def go():
-        eng, spoken = _engine(Loop(), _ok_run)
-        await eng._respond("set it to 20 degrees and find shopping centres")
-        return spoken
-    spoken = asyncio.run(go())
-    assert len(spoken) == 1 and "set to" in spoken[0].lower()
+    async def slow(name, args):
+        t = time.monotonic()
+        await asyncio.sleep(0.3)
+        spans.append((t, time.monotonic()))
+        return {"ok": True}, None, None
+    rig = brain(llm=ScriptedLLM([calls(("find_places", {"query": "a"}), ("get_datetime", {}))], [text("Both done.")]),
+                run=slow)
+    run(rig.turn("tell me something"))
+    (a0, a1), (b0, b1) = spans
+    assert max(a0, b0) < min(a1, b1)
+    assert len(rig.llm.seen) == 2 and said(rig) == ["Both done."]

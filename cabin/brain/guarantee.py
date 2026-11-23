@@ -92,3 +92,19 @@ def cant_first(text: str) -> bool:
     """True when the first sentence says the assistant cannot do it."""
     m = FIRST_SENTENCE.match(text.strip())
     return bool(m and CANT.search(m.group(0)))
+
+
+def vet_sentence(sentence: str, *, cant: bool, first: bool, outcomes: bool, cant_call, seen) -> tuple[str, bool, bool]:
+    """One sentence of the model's reply through the "can't do that" check; returns ``(spoken, cant, first)``.
+
+    While no tool has run this turn (``outcomes`` False) the first sentence of a request a rules call maps
+    (``cant_call``) that says the assistant cannot do it, and that the ledger has not already seen, becomes
+    ``LET_ME_TRY`` and the rest of the reply is dropped (``cant``). ``first`` is True until that first
+    sentence has been looked at."""
+    if cant:
+        return "", cant, first
+    if first and not outcomes:
+        first = False
+        if cant_call and cant_first(sentence) and not seen(cant_call):
+            return LET_ME_TRY, True, first
+    return sentence, cant, first

@@ -133,7 +133,7 @@ def test_player_reports_envelope_on_playback_clock():
     reports = []
     p = audio.Player(device=None)
     p.on_position = lambda t, r: reports.append((t, r))
-    start = p.enqueue((burst(0.3, 200) * 32767).astype(np.int16).tobytes())
+    start = p.enqueue((burst(0.3, 200) * 32767).astype(np.int16).tobytes(), final=True)
     time.sleep(0.45)
     assert reports, "no position reports"
     loud = [r for t, r in reports if r > 0.1]

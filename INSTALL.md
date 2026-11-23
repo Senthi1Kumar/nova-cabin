@@ -30,8 +30,17 @@ chmod 600 .env
 nano .env
 ```
 
-Set `OPENROUTER_API_KEY`. Add `MAPBOX_ACCESS_TOKEN` for live places and routes; `EXA_API_KEY` and
-`TYPESAFE_API_KEY` are optional.
+Set `OPENROUTER_API_KEY`. Add `MAPBOX_ACCESS_TOKEN` for live places and routes; `OPENWEATHER_API_KEY`,
+`EXA_API_KEY`, the Stripe and Twilio keys (see the README) and `TYPESAFE_API_KEY` are optional.
+
+Then move the secrets into the encrypted vault and back up its key off the Pi:
+
+```bash
+.venv/bin/python -m cabin.vault seal
+.venv/bin/python -m cabin.vault check
+```
+
+The key is written to `~/.config/nova-cabin/vault.key`.
 
 ## 3. Audio
 

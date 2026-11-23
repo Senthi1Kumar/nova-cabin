@@ -4,6 +4,8 @@ import json
 from pathlib import Path
 from types import SimpleNamespace
 
+from respond_rig import ScriptedLLM, call, run, text
+
 from cabin.brain import ActionLedger, Planner
 from cabin.config import Settings
 from cabin.engine import Engine
@@ -98,48 +100,14 @@ def test_ledger_normalises():
     assert not led.seen("set_climate", {"temperature_f": 68})
 
 
-class FakeLLM:
-    label, model = "fake", "fake"
-
-    def __init__(self):
-        self.round = 0
-        self.systems = []
-
-    async def stream(self, messages, tools):
-        self.systems.append(messages[0]["content"])
-        self.round += 1
-        if self.round == 1:
-            yield "tool_calls", [{"id": "c1", "name": "set_climate", "arguments": json.dumps({"temperature_f": 68})}]
-        else:
-            yield "text", "Done, it is 68 degrees."
+CLIMATE_THEN_TEXT = [call("set_climate", {"temperature_f": 68}, id="c1")], [text("Done, it is 68 degrees.")]
 
 
-def test_ledger_prevents_double_execution():
-    async def go():
-        cfg = Settings.load(ROOT / "tests" / "empty.env")
-        cfg.raw["UNITS"] = "metric"
-        eng = Engine(cfg, lambda k, v: None, Path.home() / ".cache" / "nova-cabin" / "test", sim=True)
-        eng.messages = []
-        eng.llm = FakeLLM()
-        eng.tools = SimpleNamespace(schemas=[], captions={}, run=None)
-        runs = []
-
-        async def run(name, args):
-            runs.append((name, args))
-            return {"ok": True}, None, None
-        eng.tools.run = run
-        eng.planner = Planner(eng)
-
-        async def speak(q):
-            while await q.get() is not None:
-                pass
-        eng._speak_loop = speak
-        await eng._respond("set it to 20 degrees")
-        return eng, runs
-
-    eng, runs = asyncio.run(go())
-    assert runs == [("set_climate", {"temperature_f": 68})]
-    assert "Already done this turn" in eng.llm.systems[0]
+def test_ledger_prevents_double_execution(brain):
+    rig = brain(llm=ScriptedLLM(*CLIMATE_THEN_TEXT), planner=True)
+    run(rig.turn("set it to 20 degrees"))
+    assert rig.tool_calls == [("set_climate", {"temperature_f": 68})]
+    assert "Already done this turn" in rig.llm.systems[0]
 
 
 def test_fan_level_is_not_temperature():
@@ -158,33 +126,15 @@ def test_weak_verbs_do_not_make_compound():
     assert plan("find a bar and grill that is open late").kind == "chat"
 
 
-def test_rule_action_error_is_reported_not_ledgered():
-    async def go():
-        cfg = Settings.load(ROOT / "tests" / "empty.env")
-        cfg.raw["UNITS"] = "metric"
-        eng = Engine(cfg, lambda k, v: None, Path.home() / ".cache" / "nova-cabin" / "test", sim=True)
-        eng.messages = []
-        eng.llm = FakeLLM()
-        runs = []
-
-        async def run(name, args):
-            runs.append((name, args))
-            return ({"error": "climate unavailable"} if len(runs) == 1 else {"ok": True}), None, None
-        eng.tools = SimpleNamespace(schemas=[], captions={}, run=run)
-        eng.planner = Planner(eng)
-
-        async def speak(q):
-            while await q.get() is not None:
-                pass
-        eng._speak_loop = speak
-        await eng._respond("set it to 20 degrees")
-        return eng, runs
-
-    eng, runs = asyncio.run(go())
-    assert "failed" in eng.llm.systems[0] and "climate unavailable" in eng.llm.systems[0]
-    assert "Already done" not in eng.llm.systems[0]
-    assert len(runs) == 2
-    assert eng.planner.ledger.seen("set_climate", {"temperature_f": 68})
+def test_rule_action_error_is_reported_not_ledgered(brain):
+    async def run_tool(name, args):
+        return ({"error": "climate unavailable"} if len(rig.tool_calls) == 1 else {"ok": True}), None, None
+    rig = brain(llm=ScriptedLLM(*CLIMATE_THEN_TEXT), run=run_tool, planner=True)
+    run(rig.turn("set it to 20 degrees"))
+    assert "failed" in rig.llm.systems[0] and "climate unavailable" in rig.llm.systems[0]
+    assert "Already done" not in rig.llm.systems[0]
+    assert len(rig.tool_calls) == 2
+    assert rig.eng.planner.ledger.seen("set_climate", {"temperature_f": 68})
 
 
 def test_engine_stop_awaits_closers():
@@ -213,43 +163,14 @@ def test_engine_stop_awaits_closers():
     assert asyncio.run(go()) == ["b", "a", "http"]
 
 
-class RepeatSearchLLM:
-    label, model = "fake", "fake"
-
-    def __init__(self, args):
-        self.round, self.args = 0, args
-
-    async def stream(self, messages, tools):
-        self.round += 1
-        if self.round == 1:
-            yield "tool_calls", [{"id": "c1", "name": "shop_find_places", "arguments": json.dumps(self.args)}]
-        else:
-            yield "text", "Here are some options."
+def _repeat_search(name, args):
+    return ScriptedLLM([call(name, args, id="c1")], [text("Here are some options.")])
 
 
-def test_ledger_skips_model_repeat_of_rule_search():
-    async def go():
-        cfg = Settings.load(ROOT / "tests" / "empty.env")
-        cfg.raw["UNITS"] = "metric"
-        eng = Engine(cfg, lambda k, v: None, Path.home() / ".cache" / "nova-cabin" / "test", sim=True)
-        eng.messages = []
-        eng.llm = RepeatSearchLLM({"category": "pharmacy"})
-        runs = []
-
-        async def run(name, args):
-            runs.append((name, args))
-            return {"ok": True}, None, None
-        eng.tools = SimpleNamespace(schemas=SHOP_SCHEMAS, captions={}, run=run)
-        eng.planner = Planner(eng)
-
-        async def speak(q):
-            while await q.get() is not None:
-                pass
-        eng._speak_loop = speak
-        await eng._respond("make it 21 degrees and find a pharmacy")
-        return runs
-
-    assert asyncio.run(go()) == [("set_climate", {"temperature_f": 70}), ("shop_find_places", {"category": "pharmacy"})]
+def test_ledger_skips_model_repeat_of_rule_search(brain):
+    rig = brain(llm=_repeat_search("shop_find_places", {"category": "pharmacy"}), schemas=SHOP_SCHEMAS, planner=True)
+    run(rig.turn("make it 21 degrees and find a pharmacy"))
+    assert rig.tool_calls == [("set_climate", {"temperature_f": 70}), ("shop_find_places", {"category": "pharmacy"})]
 
 
 def test_statements_do_not_set_the_cabin():
@@ -283,69 +204,25 @@ def test_specific_query_words_keep_keys_apart():
     assert led.seen("shop_find_places", {"category": "pharmacy"})
 
 
-def test_distinct_model_search_after_rule_is_not_skipped():
-    async def go(args, name):
-        cfg = Settings.load(ROOT / "tests" / "empty.env")
-        eng = Engine(cfg, lambda k, v: None, Path.home() / ".cache" / "nova-cabin" / "test", sim=True)
-        eng.messages = []
-        llm = RepeatSearchLLM(args)
-        orig = llm.stream
-
-        async def stream(messages, tools):
-            async for kind, val in orig(messages, tools):
-                if kind == "tool_calls":
-                    val[0]["name"] = name
-                yield kind, val
-        llm.stream = stream
-        eng.llm = llm
-        runs = []
-
-        async def run(n, a):
-            runs.append((n, a))
-            return {"ok": True}, None, None
-        eng.tools = SimpleNamespace(schemas=SHOP_SCHEMAS, captions={}, run=run)
-        eng.planner = Planner(eng)
-
-        async def speak(q):
-            while await q.get() is not None:
-                pass
-        eng._speak_loop = speak
-        await eng._respond("find a pharmacy and find a bakery")
-        return [n for n, _ in runs], runs
-    _, runs = asyncio.run(go({"category": "bakery"}, "shop_find_places"))
-    assert ("shop_find_places", {"category": "bakery"}) in runs and len(runs) >= 2
+def test_distinct_model_search_after_rule_is_not_skipped(brain):
+    rig = brain(llm=_repeat_search("shop_find_places", {"category": "bakery"}), schemas=SHOP_SCHEMAS, planner=True)
+    run(rig.turn("find a pharmacy and find a bakery"))
+    assert ("shop_find_places", {"category": "bakery"}) in rig.tool_calls and len(rig.tool_calls) >= 2
 
 
-def test_model_find_places_after_rule_search_runs_once():
-    async def go():
-        cfg = Settings.load(ROOT / "tests" / "empty.env")
-        cfg.raw["UNITS"] = "metric"
-        eng = Engine(cfg, lambda k, v: None, Path.home() / ".cache" / "nova-cabin" / "test", sim=True)
-        eng.messages = []
-        llm = RepeatSearchLLM({"query": "shopping centre"})
-        orig = llm.stream
+def test_model_find_places_after_rule_search_runs_once(brain):
+    rig = brain(llm=_repeat_search("find_places", {"query": "shopping centre"}), schemas=SHOP_SCHEMAS, planner=True)
+    run(rig.turn("set it to 20 degrees and find a shopping centre"))
+    assert [n for n, _ in rig.tool_calls] == ["set_climate", "shop_find_places"]
 
-        async def stream(messages, tools):
-            async for kind, val in orig(messages, tools):
-                if kind == "tool_calls":
-                    val[0]["name"] = "find_places"
-                yield kind, val
-        llm.stream = stream
-        eng.llm = llm
-        runs = []
 
-        async def run(name, args):
-            runs.append((name, args))
-            return {"ok": True}, None, None
-        eng.tools = SimpleNamespace(schemas=SHOP_SCHEMAS, captions={}, run=run)
-        eng.planner = Planner(eng)
-
-        async def speak(q):
-            while await q.get() is not None:
-                pass
-        eng._speak_loop = speak
-        await eng._respond("set it to 20 degrees and find a shopping centre")
-        return runs
-
-    runs = asyncio.run(go())
-    assert [n for n, _ in runs] == ["set_climate", "shop_find_places"]
+def test_ledger_skips_a_model_repeat_on_both_loops(brain):
+    from respond_rig import ScriptedLLM, call, run, text, tool_msgs
+    climate = {"type": "function", "function": {"name": "set_climate", "parameters": {"properties": {"temperature_f": {}}}}}
+    rig = brain(llm=ScriptedLLM([call("set_climate", {"temperature_f": 68}, id="one")],
+                                [call("set_climate", {"temperature_f": 68}, id="dup")], [text("Done now.")]),
+                schemas=[climate], planner=True)
+    run(rig.turn("tell me something"))
+    assert [c[0] for c in rig.tool_calls] == ["set_climate"]
+    assert tool_msgs(rig)[1]["content"] == '{"ok": true, "already_done": true}'
+    assert rig.eng.planner.seen("set_climate", {"temperature_f": 68})

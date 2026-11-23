@@ -21,10 +21,12 @@ class TurnSpans:
     """
 
     def __init__(self, turn_id: str, clock: Callable[[], float] = time.monotonic,
-                 on_done: Callable[[dict], None] | None = None) -> None:
+                 on_done: Callable[[dict], None] | None = None,
+                 on_mark: Callable[[str, float], None] | None = None) -> None:
         self.turn_id = turn_id
         self._clock = clock
         self._on_done = on_done
+        self._on_mark = on_mark         # (name, wall-clock time) for each stamped milestone
         self._marks: dict[str, float] = {}
         self._finished = False
         self.wall_start = time.time()
@@ -35,6 +37,11 @@ class TurnSpans:
         if name not in ORDER or (name in self._marks and not (replace and name != "done")):
             return
         self._marks[name] = self._clock() if at is None else at
+        if self._on_mark is not None:
+            try:
+                self._on_mark(name, time.time() - (self._clock() - self._marks[name]))
+            except Exception:  # noqa: BLE001 - an observer never breaks the turn
+                self._on_mark = None
         if name == "done" and not self._finished:
             self._finished = True
             if self._on_done is not None:

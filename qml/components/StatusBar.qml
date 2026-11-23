@@ -13,6 +13,8 @@ Item {
     property int signalBars: 4
     property bool bluetooth: true
     property bool wifi: true
+    property string gpsState: ""
+    property bool gpsEnabled: true
     property var notice: ({})
     property string noticeCode: ""
     property bool noticeOpen: false
@@ -86,6 +88,23 @@ Item {
                opacity: root.bluetooth ? 1 : 0.3 }
         Icon { name: "wifi"; size: 32; anchors.verticalCenter: parent.verticalCenter
                opacity: root.wifi ? 1 : 0.3 }
+        Item {
+            id: locator
+            width: 44; height: 44; anchors.verticalCenter: parent.verticalCenter
+            readonly property bool live: root.gpsEnabled && root.gpsState === "fix"
+            readonly property bool searching: root.gpsEnabled && root.gpsState === "no_fix"
+            Icon { id: locIcon; name: "pin"; size: 32; anchors.centerIn: parent
+                   color: locator.live ? Theme.action : Theme.iconInk
+                   opacity: locator.live ? 1 : (locator.searching ? 0.85 : 0.35)
+                   SequentialAnimation on opacity {
+                       running: locator.searching; loops: Animation.Infinite
+                       NumberAnimation { to: 0.3; duration: 800; easing.type: Easing.InOutSine }
+                       NumberAnimation { to: 1; duration: 800; easing.type: Easing.InOutSine } } }
+            Rectangle { visible: !root.gpsEnabled; width: 36; height: 2.5; radius: 1.25
+                        anchors.centerIn: parent; rotation: -45; color: Theme.iconInk; opacity: 0.55 }
+            MouseArea { anchors.fill: parent; anchors.margins: -8
+                        onClicked: assistant.actionTriggered("gps_toggle", ({})) }
+        }
         Item {
             id: bell
             width: 44; height: 44; anchors.verticalCenter: parent.verticalCenter

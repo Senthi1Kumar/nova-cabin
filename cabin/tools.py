@@ -67,7 +67,20 @@ SCHEMAS = [
         "name": "web_search",
         "description": "Search the web for current facts, news, opening hours, sports, prices, or anything "
                        "you are not sure about. Shows sources on screen.",
-        "parameters": {"type": "object", "properties": {"query": {"type": "string"}}, "required": ["query"]}}},
+        "parameters": {"type": "object", "properties": {
+            "query": {"type": "string"},
+            "local": {"type": "boolean", "description": "True when the question is about where the driver is: "
+                      "local news, 'near me', 'here', 'in my area'. The city is added to the search."},
+            "news": {"type": "boolean", "description": "True for news or recent events: only fresh stories."}},
+            "required": ["query"]}}},
+    {"type": "function", "function": {
+        "name": "get_current_location",
+        "description": "Where the car is right now: city, region, country and coordinates, from the GPS.",
+        "parameters": {"type": "object", "properties": {}}}},
+    {"type": "function", "function": {
+        "name": "get_datetime",
+        "description": "The current local date, time and weekday.",
+        "parameters": {"type": "object", "properties": {}}}},
     {"type": "function", "function": {
         "name": "get_weather",
         "description": "Current weather and 3-day forecast for a place (default: the car's location).",
@@ -89,9 +102,25 @@ SCHEMAS = [
         "parameters": {"type": "object", "properties": {}}}},
 ]
 
-CAPTIONS = {"plan_trip": "Planning route", "find_places": "Searching nearby", "web_search": "Searching the web",
+CAPTIONS = {"get_current_location": "Checking location", "get_datetime": "Checking time",
+            "plan_trip": "Planning route", "find_places": "Searching nearby", "web_search": "Searching the web",
             "get_weather": "Checking weather", "navigate_to": "Routing", "set_climate": "Adjusting climate",
             "vehicle_status": "Reading vehicle"}
+
+
+def local_now(v) -> dt.datetime:
+    """Now in the time zone of the car's GPS position; the system zone only when there is no position."""
+    if getattr(v, "fix_state", "") in ("fix", "last"):
+        try:
+            from zoneinfo import ZoneInfo
+
+            from tzfpy import get_tz
+            name = get_tz(float(v.lon), float(v.lat))
+            if name:
+                return dt.datetime.now(ZoneInfo(name))
+        except Exception as e:                                       # noqa: BLE001
+            log.debug("time zone lookup failed: %s", type(e).__name__)
+    return dt.datetime.now().astimezone()
 
 
 def fmt_dur(s: float) -> str:
@@ -128,6 +157,11 @@ class Toolbox:
         fn = self._extra.get(name) or getattr(self, "t_" + name, None)
         if fn is None:
             return {"error": f"unknown tool {name}"}, None, None
+        if self.maps is not None and self.located:
+            try:
+                await self.refresh_place()                       # every tool sees the real city, not the default
+            except Exception as e:                               # noqa: BLE001
+                log.warning("place refresh failed: %s", type(e).__name__)
         try:
             return await fn(**args)
         except TypeError as e:
@@ -244,8 +278,44 @@ class Toolbox:
         return {"results": res}, card, None
 
     # ── web_search ───────────────────────────────────────────────
-    async def t_web_search(self, query: str):
-        r = await self.search.run(query, 5)
+    @property
+    def located(self) -> bool:
+        """The position came from the GPS: live, or the last real fix. Anything else is a placeholder."""
+        return getattr(self.v, "fix_state", "") in ("fix", "last")
+
+    async def refresh_place(self) -> dict:
+        """Name the car's real position from the GPS stream; nothing is named without one."""
+        v = self.v
+        if not self.located:
+            return {}
+        loc = await self.maps.reverse(v.lat, v.lon)
+        label = ", ".join(x for x in (loc["city"], loc["region"]) if x)
+        if label:
+            v.place = label
+            v.place_resolved = True
+        return loc
+
+    async def t_get_current_location(self):
+        v = self.v
+        loc = await self.refresh_place()
+        if not self.located:
+            return {"known": False, "note": "no GPS position yet; ask the driver where they are"}, None, None
+        return {"known": True, "source": "live GPS" if v.fix_state == "fix" else "last known GPS position",
+                "place": v.place, "city": loc.get("city", ""), "region": loc.get("region", ""),
+                "country": loc.get("country", ""), "lat": round(v.lat, 5), "lon": round(v.lon, 5)}, None, None
+
+    async def t_get_datetime(self):
+        now = local_now(self.v)
+        return {"date": now.strftime("%A %B %-d %Y"), "time": now.strftime("%-I:%M %p"),
+                "timezone": str(getattr(now.tzinfo, "key", "") or now.tzname()),
+                "from": "GPS position" if self.located else "system clock"}, None, None
+
+    async def t_web_search(self, query: str, local: bool = False, news: bool = False):
+        if local and self.located:
+            await self.refresh_place()
+            if self.v.place and self.v.place.split(",")[0].lower() not in query.lower():
+                query = f"{query} {self.v.place}"
+        r = await self.search.run(query, 5, news=news)
         if not r["results"]:
             return {"results": [], "note": "no results"}, None, None
         rows = [{"icon": "globe", "label": x["source"], "value": x["title"]} for x in r["results"][:4]]
@@ -267,8 +337,10 @@ class Toolbox:
         if location:
             p = await self._resolve(location)
             lat, lon, name = p.lat, p.lon, p.name
-        else:
+        elif self.located:
             lat, lon, name = self.v.lat, self.v.lon, self.v.place
+        else:
+            return {"error": "location unknown: no GPS position yet; ask the driver which city"}, None, None
         wx = await self.weather.forecast(lat, lon, 4)
         u = wx["unit"]
         rows = [{"icon": "cloud", "label": d["day"],
@@ -283,7 +355,10 @@ class Toolbox:
 
     # ── navigate_to ──────────────────────────────────────────────
     async def t_navigate_to(self, destination: str):
-        dest = await self._resolve(destination)
+        return await self.navigate_place(await self._resolve(destination))
+
+    async def navigate_place(self, dest):
+        """Start guidance to a resolved place (``name``, ``lat``, ``lon``, ``address``) and draw its route."""
         agent = getattr(self, "nav_agent", None)
         if agent is not None:
             try:
@@ -356,8 +431,29 @@ class Toolbox:
         return v.snapshot(), card, None
 
 
+TOOL_RESULT_MAX = 6000
+_META_KEYS = ("ok", "error", "as_of", "stale", "source", "agent", "note", "status", "already_done")
+
+
 def tool_result_json(r: dict) -> str:
-    return json.dumps(r, ensure_ascii=False, default=str)[:6000]
+    """JSON for a tool message, at most TOOL_RESULT_MAX chars and always valid: an oversized result keeps its
+    metadata (as_of, stale, ok, ...) as fields and carries the rest as a cut-down string."""
+    full = json.dumps(r, ensure_ascii=False, default=str)
+    if len(full) <= TOOL_RESULT_MAX:
+        return full
+    meta = {k: r[k] for k in _META_KEYS if isinstance(r, dict) and k in r}
+    rest = json.dumps({k: v for k, v in r.items() if k not in meta} if isinstance(r, dict) else r,
+                      ensure_ascii=False, default=str)
+    out = {**meta, "truncated": True, "partial": ""}
+    room = TOOL_RESULT_MAX - len(json.dumps(out, ensure_ascii=False, default=str))
+    while room > 0:
+        out["partial"] = rest[:room]
+        text = json.dumps(out, ensure_ascii=False, default=str)
+        if len(text) <= TOOL_RESULT_MAX:
+            return text
+        room -= len(text) - TOOL_RESULT_MAX        # escaping made it longer; shrink by the overshoot
+    out["partial"] = ""
+    return json.dumps(out, ensure_ascii=False, default=str)
 
 
 async def gather_tools(box: Toolbox, calls: list[dict]):

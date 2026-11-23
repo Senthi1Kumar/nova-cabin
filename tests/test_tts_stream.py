@@ -26,7 +26,7 @@ class FakePlayer:
         self.playing = False
         self.level_db = -40.0
 
-    def enqueue(self, pcm16: bytes) -> float:
+    def enqueue(self, pcm16: bytes, sr: int = 24000, final: bool = False) -> float:
         start = self.t
         self.t += len(pcm16) / 2 / TTS_SR
         self.enqueued.append((time.monotonic(), start))

@@ -253,3 +253,13 @@ void nova_map_prefetch(nova_map_t *n, const char *geometry_json, double min_zoom
 {
     if (n && n->worker && geometry_json) dos_mapw_prefetch(n->worker, geometry_json, min_zoom, max_zoom);
 }
+
+void nova_map_move_by(nova_map_t *n, double dx, double dy)
+{
+    if (n && n->worker) dos_mapw_move_by(n->worker, dx, dy);
+}
+
+void nova_map_gesture(nova_map_t *n, int on)
+{
+    if (n && n->worker) dos_mapw_gesture(n->worker, on != 0);
+}

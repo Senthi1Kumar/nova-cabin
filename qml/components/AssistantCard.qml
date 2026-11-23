@@ -195,6 +195,17 @@ GlassPanel {
                         }
                     }
                 }
+
+                // a picture under the buttons (the route to the shop on a paid receipt)
+                RoundedImage {
+                    visible: !!(card && card.below && card.below.source)
+                    Layout.leftMargin: 66
+                    Layout.fillWidth: true
+                    Layout.preferredHeight: visible ? 220 : 0
+                    radius: Theme.radiusInset
+                    source: card && card.below ? (card.below.source || "") : ""
+                    overlayBottom: 0.0
+                }
             }
         }
     }

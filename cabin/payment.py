@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import asyncio
 import difflib
+import inspect
 import logging
 import re
 import secrets
@@ -46,13 +47,25 @@ GREETING_RE = re.compile(r"^(?:hey |ok |okay )?(?:nova|aria)[, ]+")
 DRIVE_YES_RE = re.compile(
     r"^(?:yes|yeah|yep|sure|ok|okay|drive there|drive|let'?s go|take me there|yes drive there)$")
 DRIVE_NO_RE = re.compile(r"^(?:no|nope|not now|no thanks|don't|do not)$")
+# A spoken answer to "Drive there?" rarely stops at one word ("yes, of course", "nah, later"), so the
+# reply is read by how it starts; any refusal word anywhere makes it a no ("yes but not now").
+_DRIVE_YES_START = re.compile(
+    r"^(?:yes|yeah|yep|yup|sure|ok|okay|of course|please|go ahead|let'?s go|drive|take me|absolutely|definitely)\b")
+_DRIVE_NO_START = re.compile(r"^(?:no|nope|nah|not now|not yet|later|don'?t|do not|never ?mind|cancel)\b")
+_DRIVE_NO_WORD = re.compile(r"\b(?:no|not|don'?t|later|nah|cancel)\b")
+
+# F455 results that mean nobody was in front of the camera, as opposed to a face that did not match.
+NO_FACE_STATUSES = frozenset({"NoFaceDetected", "NoDriverFace", "Timeout", "NoResult"})
+
+# Below these totals a card payment is refused by the processor, so the checkout never opens.
+MIN_CARD_TOTAL = {"INR": 50.0, "USD": 0.50, "EUR": 0.50, "GBP": 0.30}
 
 DIGIT_WORDS = {"zero": "0", "oh": "0", "one": "1", "two": "2", "three": "3", "four": "4", "five": "5",
                "six": "6", "seven": "7", "eight": "8", "nine": "9"}
 # How on-device ASR tends to mishear a digit spoken on its own. Used only while a code is awaited.
 OTP_HOMOPHONES = {
     "o": "0", "nil": "0", "ought": "0", "won": "1", "wan": "1", "to": "2", "too": "2", "do": "2", "tu": "2",
-    "tree": "3", "free": "3", "for": "4", "fore": "4", "fire": "5", "fife": "5", "hive": "5", "sex": "6",
+    "tree": "3", "free": "3", "for": "4", "fore": "4", "full": "4", "fall": "4", "fire": "5", "fife": "5", "hive": "5", "sex": "6",
     "sick": "6", "sticks": "6", "sound": "7", "summer": "7", "sever": "7", "heaven": "7", "egg": "8",
     "ate": "8", "hate": "8", "night": "9", "nein": "9", "mine": "9"}
 OTP_FILLER = {"it", "its", "it's", "is", "the", "code", "my", "otp", "pin", "number", "here", "this",
@@ -65,41 +78,136 @@ def normalise(text: str) -> str:
     return GREETING_RE.sub("", t).strip()
 
 
+TEENS = {"ten": "10", "eleven": "11", "twelve": "12", "thirteen": "13", "fourteen": "14", "fifteen": "15",
+         "sixteen": "16", "seventeen": "17", "eighteen": "18", "nineteen": "19"}
+TENS = {"twenty": "2", "thirty": "3", "forty": "4", "fourty": "4", "fifty": "5", "sixty": "6", "seventy": "7",
+        "eighty": "8", "ninety": "9"}
+REPEATS = {"double": 2, "triple": 3, "treble": 3}
+
+
+def _digit_token(tok: str) -> str | None:
+    if tok.isdigit():
+        return tok
+    if tok in DIGIT_WORDS:
+        return DIGIT_WORDS[tok]
+    if tok in OTP_HOMOPHONES:
+        return OTP_HOMOPHONES[tok]
+    close = difflib.get_close_matches(tok, DIGIT_WORDS, n=1, cutoff=0.75)
+    return DIGIT_WORDS[close[0]] if close else None
+
+
 def spoken_digits(text: str, lenient: bool = False) -> str | None:
     """The digit string when ``text`` is nothing but digits or digit words; otherwise None.
 
-    ``lenient`` (a code is awaited) also skips filler ("the code is"), maps common
-    mishearings of single digits and fuzzy-matches the rest against the digit words."""
-    out = ""
-    for tok in re.split(r"[\s\-]+", normalise(text)):
-        if not tok:
-            continue
+    ``lenient`` (a code is awaited) reads the longest unbroken run of digit words in the utterance, so
+    "say it from the start, it is two four nine..." keeps the code and drops the stray "to". Inside a run
+    it skips filler, reads "forty eight" as 4 8 and "double five" as 5 5, and repairs common mishearings."""
+    toks = [t for t in re.split(r"[\s\-]+", normalise(text)) if t]
+    if not lenient:
+        out = ""
+        for tok in toks:
+            if tok.isdigit():
+                out += tok
+            elif tok in DIGIT_WORDS:
+                out += DIGIT_WORDS[tok]
+            else:
+                return None
+        return out or None
+    runs, cur, i = [], "", 0
+    while i < len(toks):
+        tok = toks[i]
+        i += 1
+        got = None
         if tok.isdigit():
-            out += tok
+            got = tok
         elif tok in DIGIT_WORDS:
-            out += DIGIT_WORDS[tok]
-        elif not lenient:
-            return None
-        elif tok in OTP_HOMOPHONES:
-            out += OTP_HOMOPHONES[tok]
+            got = DIGIT_WORDS[tok]
+        elif tok in REPEATS and i < len(toks) and (d := _digit_token(toks[i])) is not None:
+            got = d * REPEATS[tok]
+            i += 1
+        elif tok in TEENS:
+            got = TEENS[tok]
+        elif tok in TENS:
+            nxt = toks[i] if i < len(toks) else ""
+            unit = DIGIT_WORDS.get(nxt) if nxt not in ("o", "oh") else None
+            got = TENS[tok] + (unit if unit and unit != "0" else "0")
+            i += 1 if unit and unit != "0" else 0
         elif tok in OTP_FILLER:
-            continue
+            continue                                    # "it is", "and", "um" never break a run
         else:
-            close = difflib.get_close_matches(tok, DIGIT_WORDS, n=1, cutoff=0.75)
-            if close:
-                out += DIGIT_WORDS[close[0]]
-    return out or None
+            got = _digit_token(tok)
+        if got is None:
+            if cur:
+                runs.append(cur)
+            cur = ""
+        else:
+            cur += got
+    if cur:
+        runs.append(cur)
+    best = ""
+    for run in runs:                                    # longest wins; a tie goes to the later one
+        if len(run) >= len(best):
+            best = run
+    return best or None
+
+
+def is_yes(text: str) -> bool:
+    """A confirmation, even with words around it ("yes, confirmed", "yes I think so, yes")."""
+    words = set(normalise(text).split())
+    return bool(words & YES_WORDS) and not words & NO_WORDS
+
+
+def drive_reply(text: str) -> str | None:
+    """The driver's answer to "Drive there?": ``"yes"``, ``"no"``, or None when they said something else."""
+    t = normalise(text)
+    if not t:
+        return None
+    if DRIVE_NO_RE.match(t) or _DRIVE_NO_START.match(t):
+        return "no"
+    if DRIVE_YES_RE.match(t) or _DRIVE_YES_START.match(t):
+        return "no" if _DRIVE_NO_WORD.search(t) else "yes"
+    return None
+
+
+def is_redo(text: str) -> bool:
+    words = set(normalise(text).split())
+    return bool(words & NO_WORDS) and not words & YES_WORDS
+
+
+def spaced(code: str) -> str:
+    """4 8 2, 9 1 7: digits apart, in groups of three, so the voice reads them one by one."""
+    return ", ".join(" ".join(code[i:i + 3]) for i in range(0, len(code), 3))
+
+
+YES_WORDS = {"yes", "yeah", "yep", "yup", "ya", "yah", "correct", "confirm", "confirmed", "right", "sure",
+             "exactly", "perfect", "proceed", "submit", "affirmative"}
+NO_WORDS = {"no", "nope", "wrong", "incorrect", "again", "redo", "not", "nah"}
 
 
 def money(amount: float, currency: str = "USD") -> str:
-    symbol = {"USD": "$", "EUR": "€", "GBP": "£"}.get(currency.upper())
+    symbol = {"USD": "$", "EUR": "€", "GBP": "£", "INR": "₹"}.get(currency.upper())
     return f"{symbol}{amount:,.2f}" if symbol else f"{amount:,.2f} {currency.upper()}"
 
 
+SPOKEN_UNITS = {"USD": ("dollar", "dollars", "", ""), "INR": ("rupee", "rupees", "paisa", "paise"),
+                "EUR": ("euro", "euros", "cent", "cents"), "GBP": ("pound", "pounds", "penny", "pence")}
+
+
 def money_words(amount: float, currency: str = "USD") -> str:
+    """An amount the voice reads naturally: "74 rupees 39 paise", "4 dollars 50"."""
     whole, cents = divmod(round(amount * 100), 100)
-    unit = "dollars" if currency.upper() == "USD" else currency.upper()
-    return f"{whole} {unit}" + (f" {cents}" if cents else "")
+    cur = currency.upper()
+    one, many, sub_one, sub_many = SPOKEN_UNITS.get(cur, (cur, cur, "", ""))
+    text = f"{whole} {one if whole == 1 else many}"
+    if cents:
+        text += f" {cents}" + (f" {sub_one if cents == 1 else sub_many}" if sub_one else "")
+    return text
+
+
+def below_card_minimum(total: float, currency: str) -> float | None:
+    """The card minimum for ``currency`` when ``total`` is under it, else None."""
+    floor = MIN_CARD_TOTAL.get(currency.upper())
+    return floor if floor is not None and round(total, 2) < floor else None
 
 
 @dataclass
@@ -118,6 +226,8 @@ class Checkout:
     phone_note: str = ""
     risk: dict = field(default_factory=dict)
     closed: bool = False
+    heard: str = ""                  # digits of the spoken code so far
+    confirming: bool = False         # six digits heard and read back; waiting for yes
 
     @property
     def total(self) -> float:
@@ -168,7 +278,14 @@ class PaymentHost:
         return ctx
 
     async def otp_roundtrip(self, timeout_s: float) -> bool:
-        return await self.pay.otp_roundtrip(timeout_s)
+        hook = self.pay.on_otp
+        if hook is not None:
+            await hook("start")
+        try:
+            return await self.pay.otp_roundtrip(timeout_s)
+        finally:
+            if hook is not None:
+                await hook("end")
 
     async def hold_face_result(self, states: tuple[str, ...] = ("verified", "failed")) -> None:
         """Keep the camera result on the card before a one-time code replaces it, as DriveOS does."""
@@ -195,9 +312,20 @@ class Payment:
         self._drive: dict | None = None
         self._drive_at = 0.0
         self._extra_line = ""
+        self._paid_line = ""
         self._lock: asyncio.Lock | None = None
         self._ledger = None
         self._otp = None
+        self.phone = PHONE                       # where a one-time code goes
+        self.sms_code = False                    # the code arrives by text message, not as a notice on the screen
+        self.charger = None                      # card charge adapter (``create_and_capture``); None = no external charge
+        self.on_begin = None                     # ``async fn(co)``: a checkout opened (the flows layer follows it)
+        self.on_otp = None                       # ``async fn(phase)``, phase "start" or "end": DriveAuth asked for a code
+        self.drive_offer = None                  # ``async fn(place) -> bool``: takes over the "Drive there?" ask
+
+    def use_otp(self, service) -> None:
+        """Issue and check one-time codes through ``service`` (``issue(phone, purpose)``, ``verify(id, code)``)."""
+        self._otp = service
 
     def refresh_verifiers(self) -> None:
         """Rebuild the Voice ID / Face ID verifiers on the next checkout (call after an enrollment)."""
@@ -243,7 +371,8 @@ class Payment:
             {"pay_list_cards": self.t_pay_list_cards},
             {"pay_list_cards": "Checking your cards"})
         for key, fn in (("approve_voice", self._act_voice), ("approve_face", self._act_face),
-                        ("swap_card", self._act_swap), ("cancel", self._act_cancel)):
+                        ("swap_card", self._act_swap), ("cancel", self._act_cancel),
+                        ("drive_there", self._act_drive)):
             eng.action_handlers[key] = fn
         eng.intercepts.append(self.intercept)
 
@@ -271,8 +400,18 @@ class Payment:
     # checkout ----------------------------------------------------------------
     async def begin(self, cart_snapshot: dict) -> dict:
         lines = list(cart_snapshot.get("lines") or [])
-        if not lines or float(cart_snapshot.get("total") or 0) <= 0:
+        total = float(cart_snapshot.get("total") or 0)
+        if not lines or total <= 0:
             return {"status": "empty_cart", "message": "There is nothing to pay for yet."}
+        currency = str(cart_snapshot.get("currency") or "USD").upper()
+        floor = below_card_minimum(total, currency)
+        if floor is not None:
+            return {"status": "below_minimum", "minimum": floor, "total": round(total, 2), "currency": currency,
+                    "message": f"The minimum card payment is {money(floor, currency)}; this order is "
+                               f"{money(total, currency)}.",
+                    "instruction": "No checkout was opened and nothing was charged. Tell the driver the card "
+                                   "minimum in one short sentence and ask whether to add something."}
+        self._set_paid_line(None)
         if self.co is not None:
             await self._close(self.co, announce=False)
         if self._lock is None:
@@ -281,6 +420,8 @@ class Payment:
                                 card_token=self.wallet.default().token)
         self._set_system_line(co)
         self.render()
+        if self.on_begin is not None:
+            await self.on_begin(co)
         idle = getattr(self.engine, "state", "idle") == "idle"
         if idle:
             await self.say(f"Your total is {money_words(co.total, co.currency)} at {co.place_name}, "
@@ -300,6 +441,18 @@ class Payment:
                                 "one-time codes are handled outside the conversation; never ask for or repeat "
                                 "card numbers or codes.")
             self.engine.system_extra.append(self._extra_line)
+
+    def _set_paid_line(self, co: Checkout | None) -> None:
+        """Tell the model the last order went through, so a later "yes" is never read as a second checkout."""
+        if self._paid_line in self.engine.system_extra:
+            self.engine.system_extra.remove(self._paid_line)
+        self._paid_line = ""
+        if co is not None:
+            self._paid_line = (f"The driver's order at {co.place_name} was already paid ({money(co.total, co.currency)}, "
+                               f"receipt {co.id}) and is placed; there is nothing left to check out, so never start "
+                               f"another checkout for it. If the driver wants to go there, call navigate_to with "
+                               f"{co.place_name}.")
+            self.engine.system_extra.append(self._paid_line)
 
     # rendering ---------------------------------------------------------------
     def snapshot(self) -> dict:
@@ -425,6 +578,33 @@ class Payment:
         return stop
 
     async def _verify(self, co: Checkout, method: str) -> None:
+        result, detail, count = await self._run_verifier(co, method)
+        if result is None and not count:
+            await self._declined(co, detail, count=False)
+            return
+        if co.closed:
+            return
+        if result is not None and result.success:
+            await self._capture(co, result)
+        else:
+            await self._declined(co, self._face_miss(co, method)
+                                 or (result.detail if result is not None else detail) or "Not verified")
+
+    @staticmethod
+    def _face_miss(co: Checkout, method: str) -> str:
+        """"I couldn't see your face" when the camera saw nobody; DriveAuth reports every face miss as a mismatch."""
+        if method != "face":
+            return ""
+        seen = getattr(getattr(getattr(co.verifier, "seam", None), "face", None), "last", None)
+        if str(getattr(seen, "status", "")) in NO_FACE_STATUSES:
+            return "I couldn't see your face. Look at the camera and try again"
+        return ""
+
+    async def _run_verifier(self, co: Checkout, method: str):
+        """Run the DriveAuth verifier for ``method``: ``(result, detail, counts_as_attempt)``.
+
+        ``result`` is None when that method does not exist on this device (``counts_as_attempt`` False) or the
+        verifier raised. DriveAuth decides inside ``verify`` whether a one-time code is needed."""
         co.method, co.stage, co.detail = method, "verifying", ""
         self.render()
         stop_face = self._watch_face(method)
@@ -432,24 +612,16 @@ class Payment:
             verifier = self.bridge.verifier_for(method, self.host)
             if verifier is None:
                 other = "Face ID" if method == "voice" else "Voice ID"
-                await self._declined(co, f"{'Voice' if method == 'voice' else 'Face'} ID isn't available on this "
-                                         f"device. Try {other}.", count=False)
-                return
+                return None, (f"{'Voice' if method == 'voice' else 'Face'} ID isn't available on this "
+                              f"device. Try {other}."), False
             co.verifier = verifier
             try:
-                result = await verifier.verify(VERIFY_TIMEOUT_S)
+                return await verifier.verify(VERIFY_TIMEOUT_S), "", True
             except asyncio.CancelledError:
                 raise
             except Exception as e:
                 log.exception("verification failed")
-                result = None
-                detail = f"Verification error: {type(e).__name__}"
-            if co.closed:
-                return
-            if result is not None and result.success:
-                await self._capture(co, result)
-            else:
-                await self._declined(co, (result.detail if result is not None else detail) or "Not verified")
+                return None, f"Verification error: {type(e).__name__}", True
         finally:
             stop_face()
 
@@ -466,16 +638,25 @@ class Payment:
         self.render()
         await self.say(f"{detail.rstrip('.')}. You can try again, switch method, or cancel.")
 
-    async def _capture(self, co: Checkout, result) -> None:
+    async def _capture(self, co: Checkout, result) -> bool:
+        """Capture the payment after a successful verification; False when the charge was declined."""
         card = self._active_card()
         place = co.cart.get("place") or {}
         minor = round(co.total * 100)
         tier = str(getattr(result.tier, "value", result.tier))
+        charge_id = ""
+        if self.charger is not None:
+            charged = await self._charge(co, card, minor, tier)
+            if charged is None:
+                return False
+            charge_id = charged
         snapshot = {"lines": [{"name": ln.get("name"), "qty": ln.get("qty"), "unit_price": ln.get("unit_price")}
                               for ln in co.cart.get("lines", [])],
                     "card": {"brand": card.brand, "last4": card.last4}, "place": place.get("name")}
         info = {"method": co.method, "auth": result.method, "tier": tier, "rule": co.risk.get("rule", ""),
                 "total_minor": minor, "currency": co.currency, "card": f"{card.brand} ..{card.last4}"}
+        if charge_id:
+            info["charge"] = charge_id
         try:
             self.ledger.upsert_transaction(co.id, state="captured", occupant_id=OCCUPANT, payer_id=OCCUPANT,
                                            merchant_id=str(place.get("id") or "unknown"), provider="nova-cabin",
@@ -489,11 +670,8 @@ class Payment:
         hero = None
         if co.method == "face":
             cap = face_caption()
-            if cap["state"] != "verified":
-                cap = {"state": "verified", "line": "Face verified"}
-            verified = cap["line"]
-            hero = {"kind": "face", "source": "image://facepreview/frame",
-                    "label": cap["line"], "state": "verified"}
+            verified = cap["line"] if cap["state"] == "verified" else "Face verified"
+        target = self._drive_target(place)                 # the camera is done; the trip is what matters now
         receipt = {"kind": "receipt", "title": f"Paid · {co.place_name}",
                    "subtitle": f"{money(co.total, co.currency)} · {card.label}",
                    "hero": hero,
@@ -501,7 +679,8 @@ class Payment:
                              "tint": "#8EF0C4"},
                             {"icon": "user", "label": "Verified", "value": verified},
                             {"icon": "clock", "label": "Receipt", "value": co.id}],
-                   "actions": []}
+                   "actions": ([{"key": "drive_there", "text": "Navigate there", "icon": "route", "primary": True}]
+                               if target else [])}
         self.engine.last_card = receipt
         self.engine.emit("card", receipt)
         self.engine.emit("checkout", {**self.snapshot(), "stage": "done"})
@@ -509,11 +688,56 @@ class Payment:
         self.co = None
         co.closed = True
         self._set_system_line(None)
-        self._drive = self._drive_target(place)
+        self._set_paid_line(co)
+        self._drive = target
         self._drive_at = time.monotonic()
-        if self._drive:
+        if target:
+            self._map_task = asyncio.ensure_future(self._receipt_map(receipt, target))
+        offered = self.drive_offer is not None and bool(target)
+        if self._drive and not offered:
             self.engine.emit("ask", {"text": "Drive there?", "kind": "drive_there", "place": self._drive.get("name")})
         await self.say(f"Paid {money_words(co.total, co.currency)} with your {card.spoken}. Your order is placed.")
+        if offered and await self.drive_offer(dict(target)):
+            self._drive = None
+        return True
+
+    async def _charge(self, co: Checkout, card: SavedCard, minor: int, tier: str) -> str | None:
+        """The charge through ``self.charger``: its id, or None after the checkout went back to review."""
+        place = co.cart.get("place") or {}
+        meta = {"checkout_id": co.id, "merchant_id": str(place.get("id") or "unknown"), "tier": tier}
+        try:
+            res = await self.charger.create_and_capture(
+                minor, co.currency, {"brand": card.brand, "last4": card.last4}, meta)
+        except Exception as e:                                       # noqa: BLE001
+            log.warning("charge failed: %s", type(e).__name__)
+            await self._declined(co, "The payment could not be completed", count=False)
+            return None
+        if not getattr(res, "ok", False):
+            await self._declined(co, str(getattr(res, "detail", "") or "The card was declined"))
+            return None
+        return str(getattr(res, "id", "") or "")
+
+    async def _receipt_map(self, receipt: dict, target: dict) -> None:
+        """Add the car-to-shop route map under the receipt's button once it is drawn; the receipt never waits."""
+        tools = getattr(self.engine, "tools", None)
+        maps, v = getattr(tools, "maps", None), getattr(self.engine, "vehicle", None)
+        if maps is None or v is None:
+            return
+        dest = (float(target["lat"]), float(target["lon"]))
+        pins = [(v.lat, v.lon, "car"), (dest[0], dest[1], "dest")]
+        try:
+            try:
+                coords = (await maps.route((v.lat, v.lon), dest)).coords
+            except Exception:                                        # noqa: BLE001
+                coords = None                                        # no route: still show both places
+            img = await maps.render(w=1060, h=300, pins=pins, route=coords)
+        except Exception as e:                                       # noqa: BLE001
+            log.warning("receipt map failed: %s", type(e).__name__)
+            return
+        if self.engine.last_card is not receipt:
+            return                                                   # the driver has moved on
+        receipt["below"] = {"kind": "map", "source": img, "label": str(target.get("name") or "")}
+        self.engine.emit("card", receipt)
 
     def _release_cart(self) -> None:
         shop = getattr(self.engine, "shop", None)
@@ -522,6 +746,9 @@ class Payment:
             if callable(fn):
                 try:
                     fn()
+                    refresh = getattr(getattr(self.engine, "commerce", None), "refresh_summary", None)
+                    if callable(refresh):
+                        refresh()
                 except Exception:
                     log.exception("cart release failed")
                 return
@@ -554,12 +781,14 @@ class Payment:
         if co is None:
             return False
         purpose = f"{money_words(co.total, co.currency)} at {co.place_name}"
-        co.otp = await self.otp.issue(PHONE, purpose)
+        co.otp = await self.otp.issue(self.phone, purpose)
         waiter: asyncio.Future[bool] = asyncio.get_running_loop().create_future()
         co.waiter, co.stage, co.detail = waiter, "otp", ""
         self.render()
-        await self.say(f"For this one I need a code. I sent it to your phone ending {PHONE[-4:]}. "
-                       "Open the bell at the top right, then say the code one digit at a time, or type it.")
+        where = ("I texted it" if self.sms_code else "I sent it")
+        how = ("Say the code one digit at a time, or type it." if self.sms_code else
+               "Open the bell at the top right, then say the code one digit at a time, or type it.")
+        await self.say(f"For this one I need a code. {where} to your phone ending {self.phone[-4:]}. {how}")
         try:
             return bool(await asyncio.wait_for(waiter, timeout_s))
         except TimeoutError:
@@ -571,15 +800,34 @@ class Payment:
             if not co.closed:
                 co.stage = "verifying"
 
-    async def submit_code(self, digits: str) -> None:
+    async def submit_code(self, digits: str, confirmed: bool = False) -> None:
+        """Collect a spoken code across pauses, read it back, and check it only once the driver agrees."""
         co = self.co
         if co is None or co.otp is None or co.waiter is None or co.waiter.done():
             await self.say("I'm not waiting for a code right now.")
             return
-        if len(digits) < OTP_LENGTH:
-            await self.say(f"I heard {len(digits)} digits. I need {OTP_LENGTH}. Please say the whole code.")
+        if not confirmed:
+            if len(digits) == OTP_LENGTH or co.confirming:
+                combined = digits                        # a whole code replaces whatever was heard
+            else:
+                combined = co.heard + digits
+            co.confirming = False
+            if len(combined) > OTP_LENGTH:
+                co.heard = ""
+                await self.say(f"That's {len(combined)} digits and I need {OTP_LENGTH}. "
+                               "Please say the code again from the start.")
+                return
+            co.heard = combined
+            if len(combined) < OTP_LENGTH:
+                await self.say(f"I have {spaced(combined)}. Say the rest.")
+                return
+            co.confirming = True
+            await self.say(f"I heard {spaced(combined)}. Say yes to confirm, or say the code again.")
             return
-        res = self.otp.verify(co.otp.challenge_id, digits)
+        code, co.heard, co.confirming = co.heard, "", False
+        res = self.otp.verify(co.otp.challenge_id, code)
+        if inspect.isawaitable(res):
+            res = await res
         if res.success:
             co.waiter.set_result(True)
             return
@@ -595,6 +843,9 @@ class Payment:
 
     async def _act_face(self, payload: dict) -> None:
         self.start_approval("face")
+
+    async def _act_drive(self, payload: dict) -> None:
+        await self._drive_there()
 
     async def _act_swap(self, payload: dict) -> None:
         await self.swap_card(None)
@@ -669,17 +920,27 @@ class Payment:
         if self._drive and time.monotonic() - self._drive_at > DRIVE_ASK_TTL_S:
             self._drive = None
         if self.co is None and self._drive:
-            if DRIVE_YES_RE.match(t):
+            reply = drive_reply(t)
+            if reply == "yes":
                 await self._drive_there()
                 return True
             self._drive = None
-            return bool(DRIVE_NO_RE.match(t))
+            return reply == "no"
         co = self.co
         if co is None:
             return False
         if not t:
             return False
         waiting = co.stage == "otp" and co.waiter is not None and not co.waiter.done()
+        if waiting and co.confirming:
+            again = spoken_digits(t, lenient=True)
+            if is_yes(t) or again == co.heard:                    # yes, or the same code said again
+                await self.submit_code(co.heard, confirmed=True)
+                return True
+            if is_redo(t) and not (again and len(again) >= 3):
+                co.heard, co.confirming = "", False
+                await self.say("Okay. Say the code again.")
+                return True
         digits = spoken_digits(t, lenient=waiting)
         if digits is not None and (4 <= len(digits) <= 6 or co.stage == "otp"):
             await self.submit_code(digits)

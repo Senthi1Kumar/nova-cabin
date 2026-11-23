@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from .base import Agent, AgentRequest
+from .jobs import make_job_tool_result
 
 
 class AgentRegistry:
@@ -24,7 +25,12 @@ class AgentRegistry:
                 "required": ["request"]}}}
 
         async def method(request: str = "", context: dict | None = None):
-            res = await agent.run(AgentRequest(request, context if isinstance(context, dict) else {}))
+            req = AgentRequest(request, context if isinstance(context, dict) else {})
+            jobs = getattr(self.engine, "agent_jobs", None)
+            if jobs is not None and jobs.mode(agent.name) == "job" and agent.wants_job(req):
+                job = await jobs.start(agent, req)
+                return make_job_tool_result(job), jobs.card(job), None
+            res = await agent.run(req)
             return res.to_tool_result(), None, None
 
         self.engine.tools.extend([schema], {tool: method}, {tool: f"Asking {agent.name} agent"})

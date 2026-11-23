@@ -33,6 +33,27 @@ PHOTO_DIR = Path(__file__).resolve().parents[2] / "assets" / "places"
 MAX_QTY = 20
 RADII_M = (8_000, 25_000, 80_000, 300_000, 5_000_000)
 
+SOUND_HINT_MIN = 60
+
+
+def sound_key(text: str) -> str:
+    """A rough consonant skeleton, so recogniser spellings land near the menu word ("Somersault" → samosa)."""
+    s = re.sub(r"[^a-z]", "", text.lower())
+    if not s:
+        return ""
+    s = re.sub(r"ph", "f", s)
+    s = re.sub(r"sh|ch|z", "s", s)
+    s = re.sub(r"[ck]", "k", s)
+    s = s[0] + re.sub(r"[aeiouyhw]", "", s[1:])
+    return re.sub(r"(.)\1+", r"\1", s)
+
+
+def sounds_like(ref: str, names: list[str], limit: int = 2) -> list[str]:
+    keys = {n: sound_key(n) for n in names}
+    found = process.extract(sound_key(ref), keys, scorer=fuzz.ratio, limit=limit)
+    return [name for _, score, name in found if score >= SOUND_HINT_MIN]
+
+
 _STOP = {"the", "a", "an", "of", "and", "with", "in", "on", "bag", "can", "large", "small", "medium", "regular",
          "oz", "co", "bar", "house", "special", "classic", "original", "fresh", "mini", "double", "single"}
 _FALLBACK_DRINK = ("coffee", "tea", "drink", "juice", "soda", "water", "beer", "wine", "shake", "lemonade", "cola",
@@ -291,6 +312,10 @@ class Shop:
         names = [i.name for i in self.menu.items]
         res = process.extract(ref, names, scorer=fuzz.token_set_ratio, limit=3)
         if not res or res[0][1] < 70:
+            near = sounds_like(ref, names)
+            if near:
+                raise ShopError(f"'{ref}' is not on the {self.place.name} menu; it may be misheard. "
+                                f"Closest by sound: {', '.join(near)}. Ask the driver if they meant that")
             raise ShopError(f"'{ref}' is not on the {self.place.name} menu")
         top = [r for r in res if r[1] >= res[0][1] - 3]
         if len(top) > 1 and res[0][1] < 100:

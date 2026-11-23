@@ -21,6 +21,13 @@ WMO = {0: "Clear", 1: "Mostly clear", 2: "Partly cloudy", 3: "Overcast", 45: "Fo
        86: "Snow showers", 95: "Thunderstorm", 96: "Thunderstorm", 99: "Thunderstorm"}
 
 
+def _owm_cond(item: dict) -> str:
+    """OpenWeather's description ("light rain") in the same sentence case as ``WMO``."""
+    w = (item.get("weather") or [{}])[0]
+    text = str(w.get("description") or w.get("main") or "").strip()
+    return text[:1].upper() + text[1:] if text else "—"
+
+
 def _domain(u: str) -> str:
     d = urlparse(u).netloc
     return d.removeprefix("www.")
@@ -43,11 +50,12 @@ class Search:
     def label(self) -> str:
         return {"exa": "Exa", "tavily": "Tavily", "brave": "Brave", "serper": "Google", "wikipedia": "Wikipedia"}[self.order[0]]
 
-    async def run(self, query: str, n: int = 5) -> dict:
+    async def run(self, query: str, n: int = 5, news: bool = False) -> dict:
         last = None
         for p in self.order:
             try:
-                res = await getattr(self, "_" + p)(query, n)
+                fn = getattr(self, "_" + p)
+                res = await (fn(query, n, news=True) if news and p == "exa" else fn(query, n))
                 if res["results"]:
                     res["provider"] = p
                     if res.get("image"):
@@ -60,11 +68,14 @@ class Search:
             raise last
         return {"answer": "", "results": [], "image": ""}
 
-    async def _exa(self, q, n):
+    async def _exa(self, q, n, news: bool = False):
+        body = {"query": q, "numResults": n, "type": "auto", "contents": {"text": {"maxCharacters": 700}}}
+        if news:                                           # fresh stories only, from the last two weeks
+            body["category"] = "news"
+            body["startPublishedDate"] = (dt.datetime.now(dt.timezone.utc) - dt.timedelta(days=14)).strftime("%Y-%m-%dT00:00:00.000Z")
         r = await self.http.post(
             "https://api.exa.ai/search", headers={"x-api-key": self.cfg.get("EXA_API_KEY")},
-            json={"query": q, "numResults": n, "type": "auto",
-                  "contents": {"text": {"maxCharacters": 700}}}, timeout=12)
+            json=body, timeout=12)
         r.raise_for_status()
         res = r.json().get("results", [])
         img = next((x["image"] for x in res if x.get("image")), "")
@@ -148,13 +159,57 @@ class Search:
 
 
 class Weather:
+    """OpenWeather when ``OPENWEATHER_API_KEY`` is set, Open-Meteo (keyless) otherwise or when OpenWeather fails."""
+
     def __init__(self, cfg: Settings, http: httpx.AsyncClient) -> None:
         self.cfg, self.http = cfg, http
         self.metric = cfg.metric
+        self.owm_key = cfg.get("OPENWEATHER_API_KEY")
 
     async def forecast(self, lat: float, lon: float, days: int = 3) -> dict:
+        days = max(1, min(days, 7))
+        if self.owm_key:
+            try:
+                return await self._openweather(lat, lon, min(days, 5))
+            except Exception as e:                                   # noqa: BLE001
+                status = getattr(getattr(e, "response", None), "status_code", "")
+                log.warning("openweather failed (%s %s); using open-meteo", type(e).__name__, status)
+        return await self._open_meteo(lat, lon, days)
+
+    async def _openweather(self, lat: float, lon: float, days: int) -> dict:
+        """Current conditions plus daily highs and lows from the free 5-day / 3-hour forecast.
+
+        The key travels as a query parameter, so errors are logged by type and status only, never by message."""
+        params = {"lat": lat, "lon": lon, "appid": self.owm_key, "units": "metric" if self.metric else "imperial"}
+        base = "https://api.openweathermap.org/data/2.5"
+        cur_r = await self.http.get(f"{base}/weather", params=params)
+        cur_r.raise_for_status()
+        fc_r = await self.http.get(f"{base}/forecast", params=params)
+        fc_r.raise_for_status()
+        cur, fc = cur_r.json(), fc_r.json()
+        wind = float(cur.get("wind", {}).get("speed") or 0.0) * (3.6 if self.metric else 1.0)   # m/s -> km/h
+        out = {"unit": "°C" if self.metric else "°F", "source": "openweather",
+               "now": {"temp": round(cur["main"]["temp"]), "cond": _owm_cond(cur),
+                       "wind": round(wind), "humidity": cur["main"].get("humidity")},
+               "days": []}
+        tz = dt.timezone(dt.timedelta(seconds=int(fc.get("city", {}).get("timezone") or cur.get("timezone") or 0)))
+        by_day: dict[dt.date, list[dict]] = {}
+        for item in fc.get("list", []):
+            by_day.setdefault(dt.datetime.fromtimestamp(item["dt"], tz).date(), []).append(item)
+        today = dt.datetime.now(tz).date()
+        for i, (day, items) in enumerate(sorted(by_day.items())[:days]):
+            mid = min(items, key=lambda it: abs(dt.datetime.fromtimestamp(it["dt"], tz).hour - 13))
+            pops = [it.get("pop") for it in items if it.get("pop") is not None]
+            out["days"].append({"day": "Today" if day == today else day.strftime("%A"),
+                                "lo": round(min(it["main"]["temp_min"] for it in items)),
+                                "hi": round(max(it["main"]["temp_max"] for it in items)),
+                                "cond": _owm_cond(mid),
+                                "rain": round(max(pops) * 100) if pops else None})
+        return out
+
+    async def _open_meteo(self, lat: float, lon: float, days: int) -> dict:
         r = await self.http.get("https://api.open-meteo.com/v1/forecast", params={
-            "latitude": lat, "longitude": lon, "timezone": "auto", "forecast_days": max(1, min(days, 7)),
+            "latitude": lat, "longitude": lon, "timezone": "auto", "forecast_days": days,
             "current": "temperature_2m,weather_code,wind_speed_10m,relative_humidity_2m",
             "daily": "temperature_2m_max,temperature_2m_min,weather_code,precipitation_probability_max",
             "temperature_unit": "celsius" if self.metric else "fahrenheit",

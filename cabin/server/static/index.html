@@ -1,0 +1,38 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="referrer" content="no-referrer">
+<title>Nova Cabin</title>
+<link rel="stylesheet" href="/style.css">
+</head>
+<body>
+<main>
+  <header>
+    <h1>Nova Cabin</h1>
+    <span id="status" class="pill" data-state="off">Not connected</span>
+  </header>
+
+  <section id="connect">
+    <label for="token">Session token</label>
+    <input id="token" type="password" autocomplete="off" spellcheck="false" placeholder="n1.…">
+    <p class="hint">Mint one on the car: <code>python scripts/session_token.py</code>. It expires in minutes.</p>
+    <button id="go" type="button">Talk to Nova</button>
+  </section>
+
+  <section id="live" hidden>
+    <div id="log" aria-live="polite"></div>
+    <div id="cards"></div>
+    <form id="say" autocomplete="off">
+      <input id="text" type="text" placeholder="Type to Nova" enterkeyhint="send">
+      <button type="submit">Send</button>
+    </form>
+    <button id="stop" type="button" class="secondary">Disconnect</button>
+  </section>
+
+  <audio id="remote" autoplay playsinline></audio>
+</main>
+<script src="/app.js"></script>
+</body>
+</html>

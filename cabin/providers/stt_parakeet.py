@@ -38,6 +38,19 @@ def clean_vocabulary(terms) -> list[str]:
     return out
 
 
+def fix_entity_names(text: str, vocabulary) -> str:
+    """Repair misheard on-screen names in ``text`` using ``vocabulary``; unchanged when nothing applies."""
+    names = clean_vocabulary(vocabulary)
+    if not text or not names:
+        return text
+    try:
+        from driveos.voice.entity_fix import entities_from_vocabulary, fix_entities
+        return fix_entities(text, entities_from_vocabulary(", ".join(names)))
+    except Exception as e:                                           # noqa: BLE001
+        log.debug("name repair unavailable: %s", e)
+        return text
+
+
 # One recogniser engine serves the wake check, partials and the final transcript: one call at a time.
 _ENGINE_LOCK = threading.Lock()
 
@@ -124,16 +137,8 @@ class ParakeetSTT:
     def transcribe_sync(self, pcm16: bytes, vocabulary=None) -> str:
         with _ENGINE_LOCK:
             text = self.engine.transcribe_sync(pcm16)
-        names = clean_vocabulary(vocabulary if vocabulary is not None else self._static_vocabulary)
-        if text and names:
-            try:
-                from driveos.voice.entity_fix import (
-                    entities_from_vocabulary,
-                    fix_entities,
-                )
-                text = fix_entities(text, entities_from_vocabulary(", ".join(names)))
-            except Exception as e:                                   # noqa: BLE001
-                log.debug("name repair unavailable: %s", e)
+        if text:
+            text = fix_entity_names(text, vocabulary if vocabulary is not None else self._static_vocabulary)
         return text
 
     def session(self, on_partial: Partial | None = None):

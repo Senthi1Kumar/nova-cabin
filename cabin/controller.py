@@ -35,6 +35,7 @@ class AssistantController(QObject):
     vehicleChanged = Signal()
     providersChanged = Signal()
     outsideChanged = Signal()
+    gpsChanged = Signal()
     keyboardChanged = Signal()
     tourChanged = Signal()
     noticeChanged = Signal()
@@ -68,6 +69,7 @@ class AssistantController(QObject):
         self._vehicle: dict = {"cabin_temp_f": 72, "battery_pct": 82, "range_mi": 254, "seat_heat": 0}
         self._providers: dict = {}
         self._outside = ""
+        self._gps: dict = {}
         self._keyboard = False
         self._tour: dict = {}
         self._notice: dict = {}
@@ -105,6 +107,9 @@ class AssistantController(QObject):
             self._set("_driver", dict(value or {}), self.driverChanged)
         elif key == "vehicle":
             self._set("_vehicle", value, self.vehicleChanged)
+        elif key == "gps":
+            self._set("_gps", {"fix_state": value.get("fix_state", ""), "enabled": bool(value.get("enabled", True))},
+                      self.gpsChanged)
         elif key == "providers":
             self._set("_providers", value, self.providersChanged)
         elif key == "autopilot":
@@ -182,6 +187,12 @@ class AssistantController(QObject):
 
     def _g_prov(self): return self._providers
     providers = Property("QVariantMap", _g_prov, notify=providersChanged)
+
+    def _g_gps_state(self): return str(self._gps.get("fix_state") or "")
+    gpsState = Property(str, _g_gps_state, notify=gpsChanged)
+
+    def _g_gps_enabled(self): return bool(self._gps.get("enabled", True))
+    gpsEnabled = Property(bool, _g_gps_enabled, notify=gpsChanged)
 
     def _g_outside(self): return self._outside
     outside = Property(str, _g_outside, notify=outsideChanged)

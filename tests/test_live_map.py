@@ -1,5 +1,11 @@
 """The live map stays optional: no MapLibre library, the panel still opens."""
+
+import math
+import random
+import time
 from types import SimpleNamespace
+
+import pytest
 
 from cabin.nav.live_map import LiveMap, PositionPin, frame_bounds, pins_geojson, route_geojson
 
@@ -111,3 +117,123 @@ def test_simplify_keeps_corners():
     out = simplify(leg1 + leg2, 50)
     assert len(out) <= 50
     assert leg1[-1] in out                                            # the turn survives
+
+
+class _Lib:
+    """Records what the map would be asked to do."""
+
+    def __init__(self):
+        self.calls = []
+
+    def __getattr__(self, name):
+        if not name.startswith("nova_map_"):
+            raise AttributeError(name)
+        return lambda *a: self.calls.append((name, a))
+
+
+def _live_with_route(route):
+    from types import SimpleNamespace
+    eng = SimpleNamespace(emit=lambda *a: None, nav=SimpleNamespace(agent=None), cfg=None,
+                          vehicle=SimpleNamespace(lat=10.80, lon=78.68, heading=0.0))
+    live = LiveMap(eng)
+    live._lib, live._map = _Lib(), 1
+    live._nav_route = route
+    return live
+
+
+def test_new_trip_shows_the_whole_route_then_follows_and_reroute_does_not():
+    import json
+    route = [(10.80, 78.68), (10.83, 78.69), (10.86, 78.69)]
+    live = _live_with_route(route)
+    live._push_route()
+    names = [c[0] for c in live._lib.calls]
+    assert "nova_map_fit" in names                                  # zoomed out to the trip
+    assert names[-1] == "nova_map_fit"                              # and not following yet
+    pins = json.loads(next(c[1][1] for c in live._lib.calls if c[0] == "nova_map_set_pins"))
+    assert pins["features"][0]["properties"]["k"] == "dest"         # the destination is marked
+    live._lib.calls.clear()
+    live._overview_until = 0.0
+    live._nav_route = [(10.80, 78.68), (10.82, 78.70), (10.86, 78.69)]   # a reroute, same destination
+    live._push_route()
+    names = [c[0] for c in live._lib.calls]
+    assert "nova_map_fit" not in names and names[-1] == "nova_map_follow"
+
+
+def _off_line_ref(p, a, b):
+    k = math.cos(math.radians(a[0]))
+    ax, ay, bx, by, px, py = a[1] * k, a[0], b[1] * k, b[0], p[1] * k, p[0]
+    dx, dy = bx - ax, by - ay
+    t = 0.0 if dx == dy == 0 else max(0.0, min(1.0, ((px - ax) * dx + (py - ay) * dy) / (dx * dx + dy * dy)))
+    return math.hypot(px - ax - t * dx, py - ay - t * dy) * 111_320.0
+
+
+def _rdp_ref(coords, tol_m):
+    """Textbook pure-Python Douglas-Peucker: the reference the fast version must reproduce."""
+    keep = [False] * len(coords)
+    keep[0] = keep[-1] = True
+    stack = [(0, len(coords) - 1)]
+    while stack:
+        i, j = stack.pop()
+        far, at = 0.0, -1
+        for k in range(i + 1, j):
+            d = _off_line_ref(coords[k], coords[i], coords[j])
+            if d > far:
+                far, at = d, k
+        if at >= 0 and far > tol_m:
+            keep[at] = True
+            stack += [(i, at), (at, j)]
+    return [c for c, k in zip(coords, keep) if k]
+
+
+def _wiggly_route(n, seed):
+    rnd = random.Random(seed)
+    lat, lon, h = 12.97, 77.59, 0.3
+    pts = [(lat, lon)]
+    for i in range(n):
+        if i % 40 == 0:
+            h += rnd.choice([-1, 1]) * rnd.uniform(0.3, 1.6)
+        h += rnd.gauss(0, 0.02)
+        lat += 0.00009 * math.cos(h)
+        lon += 0.00009 * math.sin(h)
+        pts.append((lat, lon))
+    return pts
+
+
+@pytest.mark.parametrize("seed", [1, 2, 3])
+def test_significance_matches_douglas_peucker_at_every_tolerance(seed):
+    from cabin.services.maps import _significance
+    pts = _wiggly_route(600, seed)
+    sig = _significance(tuple(pts))
+    for tol in (1.0, 2.0, 5.0, 12.0, 40.0, 150.0):
+        expect = _rdp_ref(pts, tol)
+        got = [p for p, s in zip(pts, sig) if s > tol]
+        assert got == expect, tol
+
+
+def test_simplify_fits_budget_keeps_order_and_ends():
+    from cabin.services.maps import simplify
+    pts = _wiggly_route(3000, 9)
+    for n in (2, 60, 120, 400):
+        out = simplify(pts, n)
+        assert 2 <= len(out) <= n
+        assert out[0] == pts[0] and out[-1] == pts[-1]
+        idx = [pts.index(p) for p in out]
+        assert idx == sorted(idx)
+
+
+def test_simplify_is_fast_on_a_long_route():
+    from cabin.services.maps import _significance_cached, simplify
+    pts = _wiggly_route(12000, 5)
+    _significance_cached.cache_clear()
+    t = time.perf_counter()
+    for n in (60, 90, 120, 400):
+        simplify(pts, n)
+    assert time.perf_counter() - t < 1.5          # was ~4 s on the Pi; well under 1 s now
+
+
+def test_simplify_accepts_list_points_and_short_input():
+    from cabin.services.maps import simplify
+    pts = [[12.0 + i * 1e-4, 77.0] for i in range(10)]
+    assert simplify(pts, 20) is pts
+    out = simplify([list(p) for p in _wiggly_route(500, 4)], 30)
+    assert all(isinstance(p, list) for p in out) and len(out) <= 30

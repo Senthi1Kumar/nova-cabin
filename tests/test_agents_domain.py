@@ -88,7 +88,7 @@ def test_research_agent_falls_back_without_mcp():
     async def go():
         eng = _Engine(EXA_MCP_CMD="/nonexistent/exa-mcp")
 
-        async def web_search(query):
+        async def web_search(query, **_flags):
             return {"answer": "fallback answer", "results": [{"title": "T", "source": "s"}]}, None, None
         _tool(eng, "web_search", web_search)
         res = await ResearchAgent(eng).search("chip news")
@@ -294,7 +294,7 @@ def test_research_deep_keeps_hits_when_one_query_fails():
     async def go():
         eng = _Engine()
 
-        async def web_search(query):
+        async def web_search(query, **_flags):
             if query == "bad":
                 return {"error": "boom"}, None, None
             return {"answer": f"ok {query}", "results": []}, None, None
@@ -341,3 +341,23 @@ def test_plugin_registers_all_agents():
     install(eng)
     names = {s["function"]["name"] for s in eng.tools.schemas}
     assert {"agent_nav", "agent_sales", "agent_vehicle", "agent_research", "agent_time"} <= names
+
+
+def test_deep_research_times_out_to_a_plain_search_and_says_so(monkeypatch):
+    import asyncio
+
+    from cabin.agents import research
+    from cabin.agents.base import AgentRequest
+    monkeypatch.setattr(research, "DEEP_TIMEOUT_S", 0.05)
+    eng = _Engine()
+    agent = research.ResearchAgent(eng)
+    calls = []
+
+    async def slow(self, q, mcp=True):
+        if len(calls) == 0:
+            calls.append(q)
+            await asyncio.sleep(1)
+        return {"source": "web_search", "query": q, "answer": "", "results": [{"title": "T"}]}
+    monkeypatch.setattr(research.ResearchAgent, "_one", slow)
+    out, summary = asyncio.run(agent.execute(AgentRequest("deep research on EVs", {"deep": True})))
+    assert out["degraded"] is True and summary.startswith(research.QUICK_NOTE)

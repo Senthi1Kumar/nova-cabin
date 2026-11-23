@@ -1,0 +1,35 @@
+:root { color-scheme: light dark; --bg:#f6f7f9; --fg:#14181f; --muted:#5b6573; --card:#ffffff; --line:#d9dee6;
+        --accent:#0b6bcb; --accent-fg:#ffffff; --ok:#1a7f4b; --warn:#b45309; --bad:#b42318; }
+@media (prefers-color-scheme: dark) {
+  :root { --bg:#0e1116; --fg:#e8ecf2; --muted:#9aa5b4; --card:#171c24; --line:#2a323e; --accent:#4c9aff;
+          --accent-fg:#06111f; --ok:#4cc38a; --warn:#f0a35e; --bad:#ff7b72; }
+}
+* { box-sizing: border-box; }
+body { margin:0; background:var(--bg); color:var(--fg); font:16px/1.45 system-ui, sans-serif;
+       padding:max(16px, env(safe-area-inset-top)) 16px max(16px, env(safe-area-inset-bottom)); }
+main { max-width:560px; margin:0 auto; display:grid; gap:16px; }
+header { display:flex; align-items:center; justify-content:space-between; gap:12px; }
+h1 { font-size:1.25rem; margin:0; }
+.pill { font-size:.8rem; padding:.2rem .7rem; border-radius:999px; border:1px solid var(--line); color:var(--muted); }
+.pill[data-state=on] { color:var(--ok); border-color:var(--ok); }
+.pill[data-state=busy] { color:var(--warn); border-color:var(--warn); }
+.pill[data-state=bad] { color:var(--bad); border-color:var(--bad); }
+section { background:var(--card); border:1px solid var(--line); border-radius:14px; padding:16px; display:grid; gap:12px; }
+label { font-weight:600; }
+input { width:100%; padding:.75rem; border-radius:10px; border:1px solid var(--line); background:var(--bg); color:var(--fg); font:inherit; }
+button { padding:.8rem 1rem; border-radius:10px; border:0; background:var(--accent); color:var(--accent-fg); font:inherit; font-weight:600; }
+button.secondary { background:transparent; color:var(--fg); border:1px solid var(--line); }
+button:disabled { opacity:.5; }
+.hint { color:var(--muted); font-size:.85rem; margin:0; }
+code { font-size:.85em; }
+#log { display:grid; gap:8px; max-height:45vh; overflow-y:auto; }
+.line { padding:.5rem .75rem; border-radius:10px; border:1px solid var(--line); }
+.line.user { background:var(--bg); }
+.line.reply { border-color:var(--accent); }
+.line.partial { opacity:.65; }
+.line small { display:block; color:var(--muted); font-size:.75rem; }
+#cards { display:grid; gap:8px; }
+.card { border:1px solid var(--line); border-radius:10px; padding:.6rem .75rem; }
+.card h2 { font-size:.95rem; margin:0 0 .25rem; }
+.card pre { margin:0; white-space:pre-wrap; word-break:break-word; font-size:.8rem; color:var(--muted); }
+#say { display:grid; grid-template-columns:1fr auto; gap:8px; }

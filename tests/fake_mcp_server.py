@@ -10,7 +10,8 @@ for line in sys.stdin:
         res = {"protocolVersion": "2024-11-05", "capabilities": {}, "serverInfo": {"name": "fake", "version": "0"}}
     elif msg["method"] == "tools/call":
         q = msg["params"]["arguments"].get("query", "")
-        res = {"content": [{"type": "text", "text": f"exa result for {q}"}]}
+        text = "x" * 300_000 if q == "big" else f"exa result for {q}"
+        res = {"content": [{"type": "text", "text": text}]}
     else:
         sys.stdout.write(json.dumps({"jsonrpc": "2.0", "id": msg["id"], "error": {"code": -32601, "message": "no"}}) + "\n")
         sys.stdout.flush()

@@ -138,6 +138,25 @@ def test_mine_merges_and_sanitises():
     assert p.provenance["home_city"] == 2
 
 
+@pytest.mark.parametrize("said, kept", [
+    ("I mean Jensen Huang after his resignation from his work position.", False),
+    ("Did Jensen Huang say anything after he resigned?", False),
+    ("I'm good, tell me about Jensen Huang", False),
+    ("My name is Jensen, by the way", True),
+    ("hey nova, call me jensen", True),
+    ("I'm Jensen Huang", True),
+])
+def test_mine_keeps_a_name_only_when_the_driver_introduces_themselves(said, kept):
+    async def ext(turns):
+        return {"name": "Jensen Huang", "units": "metric"}
+
+    turns = [{"role": "user", "content": said},
+             {"role": "assistant", "content": "My name is Nova; Jensen Huang resigned on Tuesday."}]
+    p = run(mine(turns, ext))
+    assert (p.name == "Jensen Huang") is kept
+    assert p.units == "metric"
+
+
 class _LLM:
     def __init__(self, text=None, delay=0):
         self.text, self.delay = text, delay

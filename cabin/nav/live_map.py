@@ -11,9 +11,10 @@ import logging
 import math
 import os
 import threading
+import time
 from pathlib import Path
 
-from PySide6.QtCore import QRectF, QSize, QTimer
+from PySide6.QtCore import QRectF, QSize, Qt, QTimer
 from PySide6.QtGui import QImage, QPainter
 from PySide6.QtQml import qmlRegisterType
 from PySide6.QtQuick import QQuickImageProvider, QQuickPaintedItem
@@ -26,6 +27,10 @@ HOT_PERIOD_MS = 250
 PREWARM_PERIOD_MS = 500
 PREWARM_S = 30.0
 PREFETCH_ZOOM = (12.0, 16.0)       # the follow camera sits at 16
+OVERVIEW_EASE_MS = 800.0           # zoom out to the whole trip
+OVERVIEW_HOLD_S = 3.0              # then show it, car to destination, this long
+FOLLOW_EASE_MS = 1500.0            # before gliding down onto the car
+DRAG_HOLD_S = 10.0                 # a dragged map stays put this long before following again
 _PIN_SPEED_MPS = 1.0
 
 def _meters(lat1: float, lon1: float, lat2: float, lon2: float) -> float:
@@ -112,6 +117,8 @@ def load_library():
         ("nova_map_camera", [ctypes.c_void_p, ctypes.c_double, ctypes.c_double,
                              ctypes.c_double, ctypes.c_double]),
         ("nova_map_prefetch", [ctypes.c_void_p, ctypes.c_char_p, ctypes.c_double, ctypes.c_double]),
+        ("nova_map_move_by", [ctypes.c_void_p, ctypes.c_double, ctypes.c_double]),
+        ("nova_map_gesture", [ctypes.c_void_p, ctypes.c_int]),
     ):
         fn = getattr(lib, name, None)
         if fn is not None:
@@ -123,6 +130,16 @@ def load_library():
     lib.nova_map_failed.restype = ctypes.c_int
     _lib = lib
     return lib
+
+
+def _latlon(point) -> tuple[float, float] | None:
+    lat = getattr(point, "lat", None)
+    lon = getattr(point, "lon", None)
+    if lat is None:
+        if point is None or len(point) < 2:
+            return None
+        lat, lon = point[0], point[1]
+    return float(lat), float(lon)
 
 
 def route_geojson(points, limit: int = 400) -> str:
@@ -213,6 +230,9 @@ class LiveMap:
         self._warned = False
         self._warmed = False
         self._prefetched = ""
+        self._overviewed: tuple | None = None
+        self._overview_until = 0.0
+        self._overview_gen = 0
         _session = self
         if _provider is not None:
             _provider.session = self
@@ -309,6 +329,7 @@ class LiveMap:
         """Forget the last route and pins so the next trip never shows an old line."""
         self._nav_route, self._pins, self._preview_route = [], [], []
         self._preview = False
+        self._overviewed, self._overview_until = None, 0.0
         if self._map and self._lib:
             self._push_route()
         self._apply_pace()
@@ -443,9 +464,59 @@ class LiveMap:
         self._lib.nova_map_set_route(self._map, line.encode())
         self._prefetch(line)
         pins = self._fn("nova_map_set_pins")
+        shown = [] if self._follow_only else list(self._pins)
+        end = _latlon(points[-1]) if len(points) >= 2 else None
+        if end is not None and not any(len(p) > 2 and p[2] == "dest" for p in shown):
+            shown.append((end[0], end[1], "dest"))                    # the destination is always marked
         if pins is not None:
-            pins(self._map, pins_geojson([] if self._follow_only else self._pins).encode())
-        self._lib.nova_map_follow(self._map, 1, 1 if (len(points) >= 2 and self._heading_up()) else 0, 16.0, 0.0, 0.0, 400.0)
+            pins(self._map, pins_geojson(shown).encode())
+        key = (round(end[0], 4), round(end[1], 4)) if end is not None else None
+        if key is not None and key != self._overviewed:              # a new destination, not a reroute
+            self._overviewed = key
+            self._overview(points)
+            return
+        if time.monotonic() < self._overview_until:
+            return                                                    # the trip overview is still on screen
+        self._follow(400.0)
+
+    def _follow(self, ease_ms: float) -> None:
+        if self._map and self._lib:
+            up = 1 if (len(self._line()) >= 2 and self._heading_up()) else 0
+            self._lib.nova_map_follow(self._map, 1, up, 16.0, 0.0, 0.0, ease_ms)
+
+    def _overview(self, points) -> None:
+        """A new trip: zoom out to the car and the destination, hold, then glide down onto the car."""
+        fit = self._fn("nova_map_fit")
+        here = self._position()[:2]
+        box = frame_bounds([here] + [p for p in (_latlon(x) for x in points) if p is not None])
+        if fit is None or box is None:
+            self._follow(400.0)
+            return
+        self._lib.nova_map_follow(self._map, 0, 0, 16.0, 0.0, 0.0, 0.0)
+        fit(self._map, box[0], box[1], box[2], box[3], 72.0, OVERVIEW_EASE_MS)
+        self._overview_gen += 1
+        gen = self._overview_gen
+        wait = OVERVIEW_EASE_MS / 1000.0 + OVERVIEW_HOLD_S
+        self._overview_until = time.monotonic() + wait
+
+        def done() -> None:
+            if gen == self._overview_gen and self._map:
+                self._overview_until = 0.0
+                self._follow(FOLLOW_EASE_MS)
+        timer = threading.Timer(wait, done)
+        timer.daemon = True
+        timer.start()
+
+    def drag(self, dx: float, dy: float) -> None:
+        """Pan by map pixels; following pauses while the map is being looked around."""
+        move = self._fn("nova_map_move_by")
+        if move is not None and self._map:
+            move(self._map, dx, dy)
+
+    def hold(self, on: bool) -> None:
+        gesture = self._fn("nova_map_gesture")
+        if gesture is not None and self._map:
+            gesture(self._map, 1 if on else 0)
 
     def _prefetch(self, line_geojson: str) -> None:
         """Fetch the route's tiles while the network is idle; the drive then reads them from disk."""
@@ -538,6 +609,36 @@ class MapFrameItem(QQuickPaintedItem):
         self._timer.setInterval(33)
         self._timer.timeout.connect(self.update)
         self._timer.start()
+        self._scale = 1.0
+        self._last = None
+        self._release = QTimer(self)
+        self._release.setSingleShot(True)
+        self._release.setInterval(int(DRAG_HOLD_S * 1000))
+        self._release.timeout.connect(lambda: _session is not None and _session.hold(False))
+        self.setAcceptedMouseButtons(Qt.MouseButton.LeftButton)
+
+    def mousePressEvent(self, event) -> None:
+        if _session is None:
+            event.ignore()
+            return
+        self._release.stop()
+        self._last = event.position()
+        _session.hold(True)
+        event.accept()
+
+    def mouseMoveEvent(self, event) -> None:
+        if self._last is None or _session is None:
+            return
+        p = event.position()
+        k = 1.0 / self._scale if self._scale > 0 else 1.0        # item pixels to map pixels
+        _session.drag((p.x() - self._last.x()) * k, (p.y() - self._last.y()) * k)
+        self._last = p
+        event.accept()
+
+    def mouseReleaseEvent(self, event) -> None:
+        self._last = None
+        self._release.start()                                    # look around, then back to the car
+        event.accept()
 
     def paint(self, painter: QPainter) -> None:
         if _provider is None or not self.isVisible():
@@ -547,6 +648,7 @@ class MapFrameItem(QQuickPaintedItem):
         if img.width() < 8 or target.width() <= 0 or target.height() <= 0:
             return
         scale = max(target.width() / img.width(), target.height() / img.height())
+        self._scale = scale
         dw, dh = img.width() * scale, img.height() * scale
         x = target.x() + (target.width() - dw) / 2
         y = target.y() + (target.height() - dh) / 2

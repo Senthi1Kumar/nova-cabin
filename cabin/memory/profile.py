@@ -199,6 +199,28 @@ async def _resolve(x):
     return x
 
 
+_SELF_NAME = re.compile(r"\b(?:my name is|my name's|call me|i am|i'm)\s+([^\W\d_][\w'\-]*)",
+                        re.IGNORECASE | re.UNICODE)
+
+
+def _name_is_self_stated(turns: list[dict], name: str) -> bool:
+    """True when a driver turn introduces themselves with the name's first word.
+
+    The extractor model also returns names of people the driver only talks about (a CEO in the
+    news), so a name is kept only when the driver said "my name is", "call me", "I'm" or "I am"
+    followed by it.
+    """
+    first = name.strip().split()[0].lower() if name.strip() else ""
+    if not first:
+        return False
+    for t in turns:
+        if t.get("role") != "user" or not isinstance(t.get("content"), str):
+            continue
+        if any(m.group(1).lower() == first for m in _SELF_NAME.finditer(t["content"])):
+            return True
+    return False
+
+
 async def mine(turns: list[dict], extract: Callable[[list[dict]], Awaitable[dict]],
                base=None, tombstones=None) -> Profile:
     """Merge extracted facts into a profile.
@@ -216,14 +238,18 @@ async def mine(turns: list[dict], extract: Callable[[list[dict]], Awaitable[dict
     except Exception as exc:  # noqa: BLE001
         log.warning("profile extraction failed (%s)", type(exc).__name__)
         facts = {}
+    if isinstance(facts, dict) and facts.get("name") and not _name_is_self_stated(turns, str(facts["name"])):
+        log.info("profile name dropped: not stated by the driver about themselves")
+        facts = {k: v for k, v in facts.items() if k != "name"}
     cur = await _resolve(base) or Profile()
     tombs = await _resolve(tombstones) or []
     return _merge(cur, facts if isinstance(facts, dict) else {}, last, ts, tombs)
 
 
 _SYSTEM = (
-    "Extract durable driver profile facts from the conversation. Reply with one JSON object and "
-    "nothing else. Allowed keys: name (string), home_city (city only), work_city (city only), "
+    "Extract durable driver profile facts from the conversation: only what the driver says about "
+    "themselves, never facts about other people they ask or talk about. Reply with one JSON object "
+    "and nothing else. Allowed keys: name (string, only when the driver introduces themselves), home_city (city only), work_city (city only), "
     "preferred_places (list of cafe or restaurant names), usual_orders (list of strings), "
     "interests (list of strings), units ('metric' or 'imperial'), temp_pref_c (number). "
     "Never include street addresses, phone numbers, emails or card numbers. Omit unknown keys."
