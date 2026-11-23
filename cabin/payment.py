@@ -11,6 +11,7 @@ The approval decision belongs to DriveAuth (voice, then face, then a one-time co
 from __future__ import annotations
 
 import asyncio
+import datetime as dt
 import difflib
 import inspect
 import logging
@@ -26,6 +27,7 @@ from .wallet import SavedCard, Wallet, data_dir, normalise_brand
 
 log = logging.getLogger("payment")
 DRIVE_ASK_TTL_S = 30.0
+RECENT_PAID_S = 4 * 3600.0          # paid orders the model is reminded of, matching the conversation resume window
 
 OCCUPANT = "driver1"
 PHONE = "+10000000000"
@@ -312,7 +314,7 @@ class Payment:
         self._drive: dict | None = None
         self._drive_at = 0.0
         self._extra_line = ""
-        self._paid_line = ""
+        self._started = time.time()
         self._lock: asyncio.Lock | None = None
         self._ledger = None
         self._otp = None
@@ -411,7 +413,6 @@ class Payment:
                                f"{money(total, currency)}.",
                     "instruction": "No checkout was opened and nothing was charged. Tell the driver the card "
                                    "minimum in one short sentence and ask whether to add something."}
-        self._set_paid_line(None)
         if self.co is not None:
             await self._close(self.co, announce=False)
         if self._lock is None:
@@ -442,17 +443,50 @@ class Payment:
                                 "card numbers or codes.")
             self.engine.system_extra.append(self._extra_line)
 
-    def _set_paid_line(self, co: Checkout | None) -> None:
-        """Tell the model the last order went through, so a later "yes" is never read as a second checkout."""
-        if self._paid_line in self.engine.system_extra:
-            self.engine.system_extra.remove(self._paid_line)
-        self._paid_line = ""
-        if co is not None:
-            self._paid_line = (f"The driver's order at {co.place_name} was already paid ({money(co.total, co.currency)}, "
-                               f"receipt {co.id}) and is placed; there is nothing left to check out, so never start "
-                               f"another checkout for it. If the driver wants to go there, call navigate_to with "
-                               f"{co.place_name}.")
-            self.engine.system_extra.append(self._paid_line)
+    def status_line(self, now: dt.datetime) -> str:
+        """The live order state for the system message, rebuilt every turn.
+
+        Payments happen outside the model's history and a resumed conversation can still mention a cart from
+        before a restart, so this line is the one the model must trust: the open checkout, the orders paid in the
+        last few hours (from the ledger on disk) and when the app started."""
+        co = self.co
+        parts = [f"a checkout for {money(co.total, co.currency)} at {co.place_name} is open and waiting for the "
+                 "driver's approval" if co is not None and not co.closed else "no checkout is open"]
+        paid = self._recent_paid(now)
+        if paid:
+            parts.append("paid and placed (nothing left to pay for these): " + "; ".join(paid))
+        started = dt.datetime.fromtimestamp(self._started, now.tzinfo).strftime("%-I:%M %p")
+        return ("Order status (live, and newer than anything earlier in this conversation or its summary): "
+                + "; ".join(parts) + f". The app started at {started}; carts and checkouts mentioned before then no "
+                "longer exist, so call shop_view_cart before talking about a cart.")
+
+    def _recent_paid(self, now: dt.datetime) -> list[str]:
+        try:
+            rows = self.ledger.recent_transactions(10)
+        except Exception:                                            # noqa: BLE001
+            log.debug("ledger unavailable for the order status", exc_info=True)
+            return []
+        out: list[str] = []
+        for t in rows:
+            snap = t.get("snapshot") or {}
+            lines = snap.get("lines") or []
+            if t.get("state") != "captured" or not lines:
+                continue
+            try:
+                when = dt.datetime.fromisoformat(str(t["created_at"]))
+            except (KeyError, ValueError):
+                continue
+            if when.tzinfo is None:
+                when = when.replace(tzinfo=dt.timezone.utc)
+            if (now - when).total_seconds() > RECENT_PAID_S:
+                continue
+            items = ", ".join(f"{ln.get('qty', 1)}x {ln.get('name', 'item')}" for ln in lines[:6])
+            total = money(int(t.get("total_minor") or 0) / 100, str(t.get("currency") or "USD"))
+            out.append(f"{when.astimezone(now.tzinfo).strftime('%-I:%M %p')} at {snap.get('place') or 'a shop'}: "
+                       f"{items}, {total}")
+            if len(out) == 3:
+                break
+        return out
 
     # rendering ---------------------------------------------------------------
     def snapshot(self) -> dict:
@@ -688,7 +722,6 @@ class Payment:
         self.co = None
         co.closed = True
         self._set_system_line(None)
-        self._set_paid_line(co)
         self._drive = target
         self._drive_at = time.monotonic()
         if target:

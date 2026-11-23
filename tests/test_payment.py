@@ -504,18 +504,57 @@ async def test_an_order_under_the_card_minimum_never_opens_a_checkout(home):
     assert res["status"] == "awaiting_approval" and pay.co is not None
 
 
+def two_sodas() -> dict:
+    return {"lines": [{"item_id": "s", "name": "Lime soda", "qty": 2, "unit_price": 36.8, "options": {}}],
+            "total": 77.28, "currency": "INR", "place": {"id": "p_padma", "name": "New Padma Hotel"}}
+
+
+def _now():
+    import datetime as dt
+    return dt.datetime.now().astimezone()
+
+
 @arun
-async def test_after_payment_the_model_knows_the_order_is_placed(home):
-    eng, pay = make(home)
-    seed_known(pay)
-    await pay.begin(cart(4.0))
+async def test_order_status_before_any_order(home):
+    _eng, pay = make(home)
+    line = pay.status_line(_now())
+    assert line.startswith("Order status") and "no checkout is open" in line
+    assert "app started at" in line and "no longer exist" in line   # carts from a resumed conversation
+    assert "paid" not in line.split(":", 1)[1].split(".")[0]
+
+
+@arun
+async def test_order_status_names_the_paid_order_with_its_items(home):
+    _eng, pay = make(home)
+    pay.known_merchant = lambda _id: True
+    seed_known(pay, "p_padma")
+    await pay.begin(two_sodas())
+    assert "a checkout for ₹77.28 at New Padma Hotel is open" in pay.status_line(_now())
     await pay.intercept("approve")
     await wait_task(pay)
-    notes = [s for s in eng.system_extra if s]
-    assert len(notes) == 1
-    assert "Blue Bottle" in notes[0] and "paid" in notes[0].lower() and "checkout" in notes[0].lower()
-    await pay.begin(cart(6.0))                               # a new order replaces the note
-    assert not any("already paid" in s.lower() for s in eng.system_extra)
+    line = pay.status_line(_now())
+    assert "no checkout is open" in line
+    assert "New Padma Hotel" in line and "2x Lime soda" in line and "₹77.28" in line and "paid" in line
+
+
+@arun
+async def test_order_status_survives_a_restart(home):
+    _eng, pay = make(home)
+    pay.known_merchant = lambda _id: True
+    seed_known(pay, "p_padma")
+    await pay.begin(two_sodas())
+    await pay.intercept("approve")
+    await wait_task(pay)
+    _eng2, pay2 = make(home)                                # the app restarts; the ledger is on disk
+    line = pay2.status_line(_now())
+    assert "2x Lime soda" in line and "New Padma Hotel" in line and "no longer exist" in line
+
+
+def test_the_order_status_is_in_the_system_message(brain, home):
+    from respond_rig import ScriptedLLM, text
+    rig = brain(llm=ScriptedLLM([text("x")]))
+    rig.eng.payment = type("P", (), {"status_line": lambda self, now: "Order status: STATUS-PROBE."})()
+    assert "Order status: STATUS-PROBE." in rig.eng._system()["content"]
 
 
 @arun

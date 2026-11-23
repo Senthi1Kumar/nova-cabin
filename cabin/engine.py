@@ -1152,6 +1152,18 @@ class Engine:
         return (f"\nNavigation is active to {getattr(dest, 'name', '') or 'the destination'} right now; "
                 "the guidance and the map are on screen.")
 
+    def _order_line(self, now) -> str:
+        """The live order status from the payment module (checkout, recent paid orders, app start)."""
+        fn = getattr(getattr(self, "payment", None), "status_line", None)
+        if not callable(fn):
+            return ""
+        try:
+            line = fn(now)
+        except Exception:                                            # noqa: BLE001
+            log.exception("order status unavailable")
+            return ""
+        return ("\n" + line) if line else ""
+
     def _system(self, hint: str = "") -> dict:
         v = self.vehicle
         from .tools import local_now
@@ -1187,6 +1199,7 @@ class Engine:
             "'SummerShock' for samosa), ask 'Did you mean samosa?' instead of saying it isn't there."
             + "".join("\n" + line for line in self.system_extra)
             + self._route_line()
+            + self._order_line(now)
             + (("\n" + self.speaker.line()) if self.speaker is not None and self.speaker.line() else "")
             + (("\n" + hint) if hint else ""))}
 
