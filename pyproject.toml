@@ -59,6 +59,13 @@ environments = [
   "sys_platform == 'linux' and platform_machine == 'x86_64'",
   "sys_platform == 'linux' and platform_machine == 'aarch64'",
 ]
+constraint-dependencies = [
+  "aiortc==1.16.0",
+  "aioice==0.13.0",
+  "pylibsrtp==1.0.0",
+  "cryptography==50.0.2",
+  "pyopenssl==26.4.0",
+]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
