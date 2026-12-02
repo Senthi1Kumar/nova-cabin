@@ -49,7 +49,7 @@ esac
 DRIVEOS_REF="v1.2.0"
 DRIVEOS_REPO="https://github.com/Senthi1Kumar/drive-os.git"
 APT_PACKAGES="libportaudio2 espeak-ng gpsd gpsd-clients libspeexdsp1 python3-venv"
-APT_BUILD_PACKAGES="git curl cmake patchelf build-essential"
+APT_BUILD_PACKAGES="git curl cmake patchelf build-essential portaudio19-dev"
 PACMAN_PACKAGES="portaudio espeak-ng gpsd speexdsp python git curl cmake patchelf base-devel"
 
 if [[ -n "$PREFIX" ]]; then
