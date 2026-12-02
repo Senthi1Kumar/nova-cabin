@@ -24,6 +24,12 @@ MIN_SILENCE_MS = 240
 FRAME_MS = 20
 
 
+_PIPECAT_BUNDLED = {
+    "silero_vad.onnx": ("audio", "vad", "data", "silero_vad.onnx"),
+    "smart-turn-v3.2-cpu.onnx": ("audio", "turn", "smart_turn", "data", "smart-turn-v3.2-cpu.onnx"),
+}
+
+
 def _resolve(env_name: str, filename: str, default) -> Path:
     env = os.environ.get(env_name)
     if env:
@@ -34,13 +40,14 @@ def _resolve(env_name: str, filename: str, default) -> Path:
     fallback = Path(default)
     if fallback.is_file():
         return fallback
-    if filename == "smart-turn-v3.2-cpu.onnx":
+    rel = _PIPECAT_BUNDLED.get(filename)
+    if rel:
         try:
             import importlib.util
 
             spec = importlib.util.find_spec("pipecat")
             if spec and spec.origin:
-                bundled = Path(spec.origin).parent / "audio" / "turn" / "smart_turn" / "data" / filename
+                bundled = Path(spec.origin).parent.joinpath(*rel)
                 if bundled.is_file():
                     return bundled
         except Exception:                               # noqa: BLE001

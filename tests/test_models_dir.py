@@ -20,7 +20,10 @@ def test_vad_paths_prefer_env_then_nova_folder_then_driveos(monkeypatch, tmp_pat
     monkeypatch.delenv("SMART_TURN_MODEL", raising=False)
     from driveos.voice.silero_vad import DEFAULT_ONNX as silero
     from driveos.voice.smart_turn import DEFAULT_ONNX as smart
-    assert _paths() == (Path(silero), Path(smart))
+    s_got, t_got = _paths()
+    assert s_got.name == "silero_vad.onnx" and t_got.name == "smart-turn-v3.2-cpu.onnx"
+    assert s_got == Path(silero) or "pipecat" in s_got.parts
+    assert t_got == Path(smart) or "pipecat" in t_got.parts
     nova = tmp_path / "nova-cabin" / "models"
     nova.mkdir(parents=True)
     (nova / "silero_vad.onnx").write_bytes(b"x")
