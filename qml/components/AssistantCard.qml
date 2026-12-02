@@ -20,7 +20,39 @@ GlassPanel {
     readonly property var rows: card && card.rows ? card.rows : []
     readonly property var actions: card && card.actions ? card.actions : []
     readonly property var sources: card && card.sources ? card.sources : []
-    readonly property bool rich: rows.length > 0 || hero !== null
+    readonly property bool jobCard: !!(card && card.kind === "job")
+    readonly property bool jobRunning: jobCard && card.state === "running"
+    readonly property bool jobDone: jobCard && card.state === "done"
+    readonly property var topics: card && card.topics ? card.topics : []
+    readonly property var sayChips: card && card.say ? card.say : []
+    readonly property var counts: card && card.counts ? card.counts : ({})
+    readonly property bool confirmCard: !!(card && card.kind === "confirm")
+    readonly property string confirmIcon: {
+        const svc = confirmCard ? String(card.service || "") : ""
+        return svc === "drive" ? "share" : svc === "gmail" ? "send" : svc === "calendar" ? "calendar"
+             : svc === "tasks" ? "clock" : "sparkle"
+    }
+    readonly property bool rich: rows.length > 0 || hero !== null || (jobRunning && topics.length > 0) || jobDone || confirmCard
+    function escapeMarkup(t) {
+        return String(t || "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;")
+    }
+    function plainTexts() {
+        const out = []
+        function walk(it) {
+            if (!it) return
+            if (it.text) out.push(String(it.text))
+            const kids = it.children || []
+            for (let i = 0; i < kids.length; ++i) walk(kids[i])
+        }
+        walk(root)
+        return out.join("\n")
+    }
+    function rowTint(name) {
+        if (name === "action") return Theme.action
+        if (name === "ok") return Theme.ok
+        if (name) return name
+        return Theme.iconInk
+    }
 
     implicitHeight: col.implicitHeight + 52
     Behavior on implicitHeight { NumberAnimation { duration: Theme.durSlow; easing.type: Easing.OutCubic } }
@@ -40,7 +72,7 @@ GlassPanel {
             Text {
                 Layout.fillWidth: true
                 Layout.topMargin: 7
-                text: root.headline + (root.streaming ? "<font color='" + Theme.accent + "'>&nbsp;▍</font>" : "")
+                text: root.escapeMarkup(root.headline) + (root.streaming ? "<font color='" + Theme.accent + "'>&nbsp;▍</font>" : "")
                 textFormat: Text.StyledText
                 color: Theme.text; wrapMode: Text.Wrap; lineHeight: 1.15
                 maximumLineCount: 4; elide: Text.ElideRight
@@ -62,6 +94,227 @@ GlassPanel {
                 y: 24
                 width: parent.width
                 spacing: 22
+
+                Column {
+                    visible: root.jobRunning && root.topics.length > 0
+                    Layout.fillWidth: true
+                    Layout.leftMargin: 66
+                    spacing: 10
+                    Repeater {
+                        model: root.topics
+                        Row {
+                            spacing: 14
+                            width: parent.width
+                            Rectangle {
+                                width: 18; height: 18; radius: 9
+                                anchors.verticalCenter: parent.verticalCenter
+                                color: modelData.state === "done" ? Theme.ok
+                                     : modelData.state === "active" ? "transparent" : "transparent"
+                                border.width: modelData.state === "done" ? 0 : 2
+                                border.color: modelData.state === "active" ? Theme.accentCyan
+                                            : modelData.state === "not_covered" ? Theme.alert
+                                            : Theme.textDim
+                                Canvas {
+                                    objectName: "topicTick"
+                                    anchors.fill: parent
+                                    visible: modelData.state === "done"
+                                    onVisibleChanged: requestPaint()
+                                    onPaint: {
+                                        const ctx = getContext("2d")
+                                        ctx.reset()
+                                        ctx.strokeStyle = "#06122E"
+                                        ctx.lineWidth = 2.2
+                                        ctx.lineCap = "round"
+                                        ctx.lineJoin = "round"
+                                        ctx.beginPath()
+                                        ctx.moveTo(width * 0.27, height * 0.52)
+                                        ctx.lineTo(width * 0.44, height * 0.68)
+                                        ctx.lineTo(width * 0.74, height * 0.34)
+                                        ctx.stroke()
+                                    }
+                                }
+                            }
+                            Text {
+                                text: modelData.title || ""
+                                textFormat: Text.PlainText
+                                color: modelData.state === "waiting" || modelData.state === "dropped" ? Theme.textDim : Theme.text
+                                font.family: Theme.family; font.pixelSize: 22
+                                width: parent.width - 32
+                                elide: Text.ElideRight
+                            }
+                        }
+                    }
+                    Text {
+                        visible: !!(root.card && root.card.question)
+                        width: parent.width
+                        wrapMode: Text.Wrap
+                        textFormat: Text.PlainText
+                        text: root.card && root.card.question ? root.card.question : ""
+                        color: Theme.text
+                        font.family: Theme.family; font.pixelSize: 22
+                    }
+                    Flow {
+                        visible: root.sayChips.length > 0
+                        width: parent.width
+                        spacing: 10
+                        Repeater {
+                            model: root.sayChips
+                            Rectangle {
+                                height: 40; radius: 20
+                                width: chip.implicitWidth + 28
+                                color: Qt.rgba(0.55, 0.63, 1.0, 0.08)
+                                border.width: 1; border.color: Theme.hairline
+                                Text {
+                                    id: chip
+                                    anchors.centerIn: parent
+                                    text: modelData
+                                    textFormat: Text.PlainText
+                                    color: Theme.textDim
+                                    font.family: Theme.family; font.pixelSize: 16
+                                }
+                            }
+                        }
+                    }
+                    Text {
+                        visible: !!(root.card && root.card.credits)
+                        text: root.card && root.card.credits ? root.card.credits : ""
+                        textFormat: Text.PlainText
+                        color: Theme.textFaint
+                        font.family: Theme.family; font.pixelSize: 17
+                    }
+                }
+
+                Rectangle {
+                    visible: root.jobDone
+                    Layout.fillWidth: true
+                    Layout.leftMargin: 66
+                    implicitHeight: doneCol.implicitHeight + 28
+                    radius: Theme.radiusInset
+                    color: Theme.glassInset
+                    border.width: 1; border.color: Theme.hairline
+                    Column {
+                        id: doneCol
+                        anchors.left: parent.left; anchors.right: parent.right
+                        anchors.top: parent.top
+                        anchors.margins: 16
+                        spacing: 12
+                        Text {
+                            objectName: "jobTitle"
+                            width: parent.width
+                            text: root.card && root.card.title ? root.card.title : ""
+                            textFormat: Text.PlainText
+                            wrapMode: Text.Wrap
+                            color: Theme.text
+                            font.family: Theme.familyDisplay; font.pixelSize: 28; font.weight: Font.Medium
+                        }
+                        Flow {
+                            width: parent.width
+                            spacing: 10
+                            Repeater {
+                                model: [
+                                    { n: root.counts.confirmed || 0, label: "confirmed", ink: Theme.ok },
+                                    { n: root.counts.single || 0, label: "single", ink: Theme.textDim },
+                                    { n: root.counts.conflicting || 0, label: "disagree", ink: Theme.action },
+                                    { n: root.counts.unverified || 0, label: "unverified", ink: Theme.textFaint }
+                                ]
+                                Rectangle {
+                                    visible: modelData.n > 0
+                                    height: 36; radius: 18
+                                    width: countText.implicitWidth + 24
+                                    color: "transparent"
+                                    border.width: 1; border.color: modelData.ink
+                                    Text {
+                                        id: countText
+                                        anchors.centerIn: parent
+                                        text: modelData.n + " " + modelData.label
+                                        textFormat: Text.PlainText
+                                        color: modelData.ink
+                                        font.family: Theme.family; font.pixelSize: 16
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                Rectangle {
+                    objectName: "confirmBlock"
+                    visible: root.confirmCard
+                    Layout.fillWidth: true
+                    Layout.leftMargin: 66
+                    implicitHeight: confirmCol.implicitHeight + 32
+                    radius: Theme.radiusInset
+                    color: Theme.glassInset
+                    border.width: 1; border.color: Theme.hairline
+                    Icon {
+                        x: 18; y: 18
+                        name: root.confirmIcon; size: 40; color: Theme.iconInk
+                    }
+                    Column {
+                        id: confirmCol
+                        x: 76; y: 16
+                        width: parent.width - 76 - 18
+                        spacing: 6
+                        Text {
+                            objectName: "confirmTarget"
+                            width: parent.width
+                            text: root.confirmCard ? String(card.target || "") : ""
+                            visible: text !== ""
+                            textFormat: Text.PlainText
+                            elide: Text.ElideRight
+                            color: Theme.textDim
+                            font.family: Theme.family; font.pixelSize: Theme.fsCaption
+                        }
+                        Text {
+                            objectName: "confirmTitle"
+                            width: parent.width
+                            text: root.confirmCard ? String(card.title || "") : ""
+                            textFormat: Text.PlainText
+                            wrapMode: Text.Wrap
+                            maximumLineCount: 3; elide: Text.ElideRight
+                            color: Theme.text
+                            font.family: Theme.familyDisplay; font.pixelSize: 28; font.weight: Font.Medium
+                        }
+                        Text {
+                            objectName: "confirmDetails"
+                            width: parent.width
+                            text: root.confirmCard ? String(card.details || "") : ""
+                            visible: text !== ""
+                            textFormat: Text.PlainText
+                            wrapMode: Text.Wrap
+                            color: Theme.textDim
+                            font.family: Theme.family; font.pixelSize: Theme.fsBody
+                        }
+                        Text {
+                            objectName: "googlePrompt"
+                            width: parent.width
+                            text: root.confirmCard && card.google_prompt ? "Google asks: " + String(card.google_prompt) : ""
+                            visible: text !== ""
+                            textFormat: Text.PlainText
+                            wrapMode: Text.Wrap
+                            color: Theme.accentCyan
+                            font.family: Theme.family; font.pixelSize: Theme.fsBody
+                        }
+                    }
+                }
+
+                RowLayout {
+                    visible: root.confirmCard
+                    Layout.leftMargin: 66
+                    spacing: 18
+                    PillButton {
+                        objectName: "confirmYes"
+                        Layout.fillWidth: true
+                        text: "Yes"; primary: true
+                        onClicked: assistant.actionTriggered("workspace_confirm", ({ "answer": "yes" }))
+                    }
+                    PillButton {
+                        objectName: "confirmNo"
+                        Layout.fillWidth: true
+                        text: "No"
+                        onClicked: assistant.actionTriggered("workspace_confirm", ({ "answer": "no" }))
+                    }
+                }
 
                 RowLayout {
                     Layout.leftMargin: 66
@@ -135,7 +388,7 @@ GlassPanel {
 
                     Rectangle {
                         id: rowsPanel
-                        visible: root.rows.length > 0
+                        visible: root.rows.length > 0 && !(root.jobRunning && root.topics.length > 0)
                         Layout.fillWidth: true
                         Layout.preferredHeight: root.hero ? Math.max(196, implicitHeight) : implicitHeight
                         implicitHeight: rowsCol.implicitHeight + 12
@@ -152,7 +405,8 @@ GlassPanel {
                                     width: rowsCol.width; height: 46
                                     icon: modelData.icon || "sparkle"; label: modelData.label || ""
                                     value: modelData.value || ""
-                                    iconColor: modelData.tint || Theme.iconInk
+                                    plain: root.jobCard
+                                    iconColor: root.rowTint(modelData.tint || "")
                                     divider: index < Math.min(root.rows.length, 4) - 1
                                     opacity: root.rich ? 1 : 0
                                     Behavior on opacity { SequentialAnimation {
@@ -175,7 +429,7 @@ GlassPanel {
                         Rectangle {
                             height: 32; radius: 16; width: st.implicitWidth + 28
                             color: Qt.rgba(0.55, 0.63, 1.0, 0.08); border.width: 1; border.color: Theme.hairline
-                            Text { id: st; anchors.centerIn: parent; text: modelData; color: Theme.textDim
+                            Text { id: st; anchors.centerIn: parent; text: modelData; textFormat: Text.PlainText; color: Theme.textDim
                                    font.family: Theme.family; font.pixelSize: 16 }
                         }
                     }

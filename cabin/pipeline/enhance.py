@@ -12,6 +12,13 @@ from pathlib import Path
 
 import numpy as np
 
+try:
+    from pipecat.processors.frame_processor import FrameProcessor as _BaseFrameProcessor
+except ImportError:  # pragma: no cover
+    class _BaseFrameProcessor:
+        def __init__(self, **_kwargs) -> None:
+            pass
+
 log = logging.getLogger("pipeline.enhance")
 
 QUAIL_MODEL_ID = "quail-vf-2.3-s-16khz"
@@ -98,3 +105,149 @@ class QuailEnhancer:
             self._processor.get_context().reset()
         if self._stream is not None:
             self._stream.reset()
+
+
+DEFAULT_ENHANCE_MODEL_ID = QUAIL_MODEL_ID
+
+
+class AICEnhanceProcessor(_BaseFrameProcessor):
+    """Pipeline FrameProcessor applying ai-coustics ``AICFilter`` right before STT.
+
+    Runs after raw-audio VAD and ``EchoGate`` so neither VAD prediction delay nor echo
+    thresholds are perturbed, preserves ``playback_db``, flushes one padded block on manual
+    stop / end-of-stream, and degrades cleanly to raw passthrough if the SDK filter cannot start.
+    """
+
+    def __init__(
+        self,
+        *,
+        license_key: str,
+        model_id: str = DEFAULT_ENHANCE_MODEL_ID,
+        model_download_dir: Path | str | None = None,
+        enhancement_level: float | None = None,
+        filter_factory: Callable | None = None,
+        **kwargs,
+    ) -> None:
+        super().__init__(**kwargs)
+        self._license_key = license_key
+        self._model_id = model_id
+        self._model_dir = Path(model_download_dir).expanduser() if model_download_dir else None
+        self._enhancement_level = enhancement_level
+        self._filter_factory = filter_factory
+        self._filter = None
+        self._ready = False
+        self._failed = False
+        self._sample_rate = 16000
+        self._channels = 1
+
+    async def _start_filter(self, sample_rate: int) -> None:
+        if self._ready or self._failed:
+            return
+        if not self._license_key and self._filter_factory is None:
+            self._failed = True
+            return
+        try:
+            if self._filter_factory is not None:
+                flt = self._filter_factory(
+                    license_key=self._license_key,
+                    model_id=self._model_id,
+                    model_download_dir=self._model_dir,
+                    enhancement_level=self._enhancement_level,
+                )
+            else:
+                from pipecat.audio.filters.aic_filter import AICFilter
+                flt = AICFilter(
+                    license_key=self._license_key,
+                    model_id=self._model_id,
+                    model_download_dir=self._model_dir,
+                    enhancement_level=self._enhancement_level,
+                )
+            await flt.start(sample_rate)
+            self._filter = flt
+            self._ready = bool(getattr(flt, "_aic_ready", True))
+            if not self._ready:
+                self._failed = True
+                log.warning("AICEnhanceProcessor filter not ready; passing raw audio through")
+        except Exception as exc:  # noqa: BLE001
+            self._failed = True
+            self._filter = None
+            log.warning("AICEnhanceProcessor unavailable (%s); passing raw audio through", exc)
+
+    async def _stop_filter(self) -> None:
+        flt, self._filter, self._ready = self._filter, None, False
+        if flt is not None:
+            try:
+                await flt.stop()
+            except Exception as exc:  # noqa: BLE001
+                log.debug("AICEnhanceProcessor stop ignored: %s", exc)
+
+    async def _flush_tail(self, direction) -> None:
+        if not self._ready or self._filter is None:
+            return
+        from pipecat.frames.frames import InputAudioRawFrame
+        n_samples = max(1, int(getattr(self._filter, "_frames_per_block", 240) or 240))
+        silence = b"\x00" * (n_samples * 2)
+        try:
+            out = await self._filter.filter(silence)
+        except Exception:  # noqa: BLE001
+            return
+        if out:
+            await self.push_frame(
+                InputAudioRawFrame(audio=out, sample_rate=self._sample_rate, num_channels=self._channels),
+                direction,
+            )
+
+    async def process_frame(self, frame, direction) -> None:
+        from pipecat.frames.frames import (
+            CancelFrame,
+            EndFrame,
+            FilterControlFrame,
+            InputAudioRawFrame,
+            StartFrame,
+            VADUserStoppedSpeakingFrame,
+        )
+
+        await super().process_frame(frame, direction)
+        if isinstance(frame, StartFrame):
+            self._sample_rate = getattr(frame, "audio_in_sample_rate", None) or 16000
+            await self._start_filter(self._sample_rate)
+            await self.push_frame(frame, direction)
+            return
+        if isinstance(frame, FilterControlFrame):
+            if self._filter is not None:
+                await self._filter.process_frame(frame)
+            await self.push_frame(frame, direction)
+            return
+        if isinstance(frame, VADUserStoppedSpeakingFrame):
+            if getattr(frame, "stop_secs", None) == 0.0:
+                await self._flush_tail(direction)
+            await self.push_frame(frame, direction)
+            return
+        if isinstance(frame, (EndFrame, CancelFrame)):
+            if isinstance(frame, EndFrame):
+                await self._flush_tail(direction)
+            await self._stop_filter()
+            await self.push_frame(frame, direction)
+            return
+        if isinstance(frame, InputAudioRawFrame):
+            self._sample_rate = frame.sample_rate
+            self._channels = frame.num_channels
+            if self._ready and self._filter is not None:
+                playback_db = getattr(frame, "playback_db", None)
+                try:
+                    enhanced = await self._filter.filter(frame.audio)
+                except Exception as exc:  # noqa: BLE001
+                    log.warning("AICEnhanceProcessor filter failed (%s); falling back to raw audio", exc)
+                    self._ready = False
+                    self._failed = True
+                else:
+                    if enhanced:
+                        out = InputAudioRawFrame(
+                            audio=enhanced,
+                            sample_rate=frame.sample_rate,
+                            num_channels=frame.num_channels,
+                        )
+                        out.playback_db = playback_db
+                        await self.push_frame(out, direction)
+                    return
+        await self.push_frame(frame, direction)

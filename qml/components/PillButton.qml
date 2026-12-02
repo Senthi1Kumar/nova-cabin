@@ -12,6 +12,7 @@ Item {
     function flash() { flashing = true; flashTimer.restart() }
     Timer { id: flashTimer; interval: 260; onTriggered: root.flashing = false }
 
+    opacity: enabled ? 1 : 0.45
     implicitHeight: 64
     implicitWidth: row.implicitWidth + 64
     scale: ma.pressed || flashing ? 0.96 : 1.0
@@ -60,10 +61,11 @@ Item {
                color: root.primary ? "#FFE7CF" : Theme.iconInk; visible: root.icon !== "" }
         Text {
             text: root.text
+            textFormat: Text.PlainText
             font.family: Theme.family; font.pixelSize: Theme.fsBody; font.weight: Font.Medium
             color: root.primary ? "#FFF3E6" : Theme.text
             anchors.verticalCenter: parent.verticalCenter
         }
     }
-    MouseArea { id: ma; anchors.fill: parent; onClicked: root.clicked() }
+    MouseArea { id: ma; anchors.fill: parent; enabled: root.enabled; onClicked: root.clicked() }
 }

@@ -6,6 +6,7 @@ import os
 from pathlib import Path
 
 KINDS = ("voice", "face")
+VERSION = 2
 
 
 class ConsentStore:
@@ -26,11 +27,17 @@ class ConsentStore:
         data = self._read()
         return {k: data.get(k) is True for k in KINDS}
 
+    def version(self) -> int:
+        raw = self._read().get("version", 0)
+        return raw if isinstance(raw, int) else 0
+
     def set(self, kind: str, value: bool) -> None:
         if kind not in KINDS:
             raise ValueError("unknown consent kind")
         data = self._read()
         data[kind] = bool(value)
+        if kind == "face":
+            data["version"] = VERSION if value else 0
         self.path.parent.mkdir(parents=True, exist_ok=True)
         tmp = self.path.with_suffix(".tmp")
         fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)

@@ -1,0 +1,181 @@
+{
+ "now": "2026-03-12T07:30:00+01:00",
+ "eta_min": 10,
+ "items": [
+  {
+   "id": "m10-01",
+   "source": "calendar",
+   "title": "Sprint planning 10.1",
+   "who": "Priya Nair",
+   "when": "2026-03-12T08:40:00+01:00",
+   "snippet": "Agenda attached",
+   "label": {
+    "u": 3,
+    "i": 3,
+    "r": 0.1,
+    "b": 0.9
+   }
+  },
+  {
+   "id": "m10-02",
+   "source": "tasks",
+   "title": "Finish release notes 10.2",
+   "who": "",
+   "when": "2026-03-12T09:30:00+01:00",
+   "snippet": "Due today",
+   "label": {
+    "u": 2,
+    "i": 3,
+    "r": 0.0,
+    "b": 0.6
+   }
+  },
+  {
+   "id": "m10-03",
+   "source": "gmail",
+   "title": "Contract draft waiting on you 10.3",
+   "who": "Omar Haddad",
+   "when": "2026-03-12T04:30:00+01:00",
+   "snippet": "Please confirm when you can",
+   "label": {
+    "u": 3,
+    "i": 3,
+    "r": 0.95,
+    "b": 0.5
+   }
+  },
+  {
+   "id": "m10-04",
+   "source": "chat",
+   "title": "ping me when you are in the car 10.4",
+   "who": "Sofia Rossi",
+   "when": "2026-03-12T06:50:00+01:00",
+   "snippet": "Waiting on you",
+   "label": {
+    "u": 3,
+    "i": 2,
+    "r": 0.9,
+    "b": 0.7
+   }
+  },
+  {
+   "id": "m10-05",
+   "source": "gmail",
+   "title": "Contract draft waiting on you 10.5",
+   "who": "Priya Nair",
+   "when": "2026-03-12T02:30:00+01:00",
+   "snippet": "Deadline is today",
+   "label": {
+    "u": 2,
+    "i": 3,
+    "r": 0.8,
+    "b": 0.4
+   }
+  },
+  {
+   "id": "m10-06",
+   "source": "calendar",
+   "title": "Social hour 10.6",
+   "who": "Omar Haddad",
+   "when": "2026-03-12T15:30:00+01:00",
+   "snippet": "Optional",
+   "label": {
+    "u": 0,
+    "i": 1,
+    "r": 0.0,
+    "b": 0.0
+   }
+  },
+  {
+   "id": "m10-07",
+   "source": "calendar",
+   "title": "Team lunch 10.7",
+   "who": "Arjun Mehta",
+   "when": "2026-03-12T16:30:00+01:00",
+   "snippet": "Optional",
+   "label": {
+    "u": 0,
+    "i": 1,
+    "r": 0.0,
+    "b": 0.0
+   }
+  },
+  {
+   "id": "m10-08",
+   "source": "tasks",
+   "title": "Read industry newsletter 10.8",
+   "who": "",
+   "when": null,
+   "snippet": "",
+   "label": {
+    "u": 1,
+    "i": 0,
+    "r": 0.0,
+    "b": 0.0
+   }
+  },
+  {
+   "id": "m10-09",
+   "source": "tasks",
+   "title": "Tidy shared drive 10.9",
+   "who": "",
+   "when": null,
+   "snippet": "",
+   "label": {
+    "u": 1,
+    "i": 0,
+    "r": 0.0,
+    "b": 0.0
+   }
+  },
+  {
+   "id": "m10-10",
+   "source": "gmail",
+   "title": "Newsletter: office plants 10.10",
+   "who": "Lena Fischer",
+   "when": "2026-03-11T19:30:00+01:00",
+   "snippet": "Nothing needed",
+   "label": {
+    "u": 0,
+    "i": 0,
+    "r": 0.0,
+    "b": 0.0
+   }
+  },
+  {
+   "id": "m10-11",
+   "source": "gmail",
+   "title": "Reminder: badge photo day 10.11",
+   "who": "Marc Dubois",
+   "when": "2026-03-11T19:30:00+01:00",
+   "snippet": "Nothing needed",
+   "label": {
+    "u": 0,
+    "i": 0,
+    "r": 0.0,
+    "b": 0.0
+   }
+  },
+  {
+   "id": "m10-12",
+   "source": "chat",
+   "title": "fyi the printer moved 10.12",
+   "who": "Hana Kim",
+   "when": "2026-03-11T22:30:00+01:00",
+   "snippet": "",
+   "label": {
+    "u": 0,
+    "i": 0,
+    "r": 0.1,
+    "b": 0.0
+   }
+  }
+ ],
+ "expected_top5": [
+  "m10-01",
+  "m10-02",
+  "m10-03",
+  "m10-04",
+  "m10-05"
+ ]
+}

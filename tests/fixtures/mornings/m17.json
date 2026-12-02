@@ -1,0 +1,181 @@
+{
+ "now": "2026-03-19T07:30:00+01:00",
+ "eta_min": 30,
+ "items": [
+  {
+   "id": "m17-01",
+   "source": "calendar",
+   "title": "Design review 17.1",
+   "who": "Priya Nair",
+   "when": "2026-03-19T08:33:00+01:00",
+   "snippet": "Agenda attached",
+   "label": {
+    "u": 3,
+    "i": 3,
+    "r": 0.1,
+    "b": 0.9
+   }
+  },
+  {
+   "id": "m17-02",
+   "source": "tasks",
+   "title": "Book venue for offsite 17.2",
+   "who": "",
+   "when": "2026-03-19T09:30:00+01:00",
+   "snippet": "Due today",
+   "label": {
+    "u": 2,
+    "i": 3,
+    "r": 0.0,
+    "b": 0.6
+   }
+  },
+  {
+   "id": "m17-03",
+   "source": "gmail",
+   "title": "Can you cover the demo today 17.3",
+   "who": "Tom Becker",
+   "when": "2026-03-19T04:30:00+01:00",
+   "snippet": "Please confirm when you can",
+   "label": {
+    "u": 3,
+    "i": 3,
+    "r": 0.95,
+    "b": 0.5
+   }
+  },
+  {
+   "id": "m17-04",
+   "source": "chat",
+   "title": "are you still joining the 10am? 17.4",
+   "who": "Arjun Mehta",
+   "when": "2026-03-19T06:50:00+01:00",
+   "snippet": "Waiting on you",
+   "label": {
+    "u": 3,
+    "i": 2,
+    "r": 0.9,
+    "b": 0.7
+   }
+  },
+  {
+   "id": "m17-05",
+   "source": "gmail",
+   "title": "Quick question on the roadmap deck 17.5",
+   "who": "Hana Kim",
+   "when": "2026-03-19T02:30:00+01:00",
+   "snippet": "Deadline is today",
+   "label": {
+    "u": 2,
+    "i": 3,
+    "r": 0.8,
+    "b": 0.4
+   }
+  },
+  {
+   "id": "m17-06",
+   "source": "calendar",
+   "title": "Coffee chat 17.6",
+   "who": "Ines Costa",
+   "when": "2026-03-19T15:30:00+01:00",
+   "snippet": "Optional",
+   "label": {
+    "u": 0,
+    "i": 1,
+    "r": 0.0,
+    "b": 0.0
+   }
+  },
+  {
+   "id": "m17-07",
+   "source": "calendar",
+   "title": "Learning hour 17.7",
+   "who": "Lena Fischer",
+   "when": "2026-03-19T16:30:00+01:00",
+   "snippet": "Optional",
+   "label": {
+    "u": 0,
+    "i": 1,
+    "r": 0.0,
+    "b": 0.0
+   }
+  },
+  {
+   "id": "m17-08",
+   "source": "tasks",
+   "title": "Tidy shared drive 17.8",
+   "who": "",
+   "when": null,
+   "snippet": "",
+   "label": {
+    "u": 1,
+    "i": 0,
+    "r": 0.0,
+    "b": 0.0
+   }
+  },
+  {
+   "id": "m17-09",
+   "source": "tasks",
+   "title": "Rename old folders 17.9",
+   "who": "",
+   "when": null,
+   "snippet": "",
+   "label": {
+    "u": 1,
+    "i": 0,
+    "r": 0.0,
+    "b": 0.0
+   }
+  },
+  {
+   "id": "m17-10",
+   "source": "gmail",
+   "title": "Parking lot repainting notice 17.10",
+   "who": "Lena Fischer",
+   "when": "2026-03-18T19:30:00+01:00",
+   "snippet": "Nothing needed",
+   "label": {
+    "u": 0,
+    "i": 0,
+    "r": 0.0,
+    "b": 0.0
+   }
+  },
+  {
+   "id": "m17-11",
+   "source": "gmail",
+   "title": "FYI minor typo in the handbook 17.11",
+   "who": "Ines Costa",
+   "when": "2026-03-18T19:30:00+01:00",
+   "snippet": "Nothing needed",
+   "label": {
+    "u": 0,
+    "i": 0,
+    "r": 0.0,
+    "b": 0.0
+   }
+  },
+  {
+   "id": "m17-12",
+   "source": "chat",
+   "title": "thanks, no rush 17.12",
+   "who": "Marc Dubois",
+   "when": "2026-03-18T22:30:00+01:00",
+   "snippet": "",
+   "label": {
+    "u": 0,
+    "i": 0,
+    "r": 0.1,
+    "b": 0.0
+   }
+  }
+ ],
+ "expected_top5": [
+  "m17-01",
+  "m17-02",
+  "m17-03",
+  "m17-04",
+  "m17-05"
+ ]
+}

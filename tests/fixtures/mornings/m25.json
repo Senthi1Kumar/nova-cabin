@@ -1,0 +1,181 @@
+{
+ "now": "2026-03-07T07:30:00+01:00",
+ "eta_min": 30,
+ "items": [
+  {
+   "id": "m25-01",
+   "source": "calendar",
+   "title": "Board sync 25.1",
+   "who": "Priya Nair",
+   "when": "2026-03-07T08:23:00+01:00",
+   "snippet": "Agenda attached",
+   "label": {
+    "u": 3,
+    "i": 3,
+    "r": 0.1,
+    "b": 0.9
+   }
+  },
+  {
+   "id": "m25-02",
+   "source": "tasks",
+   "title": "Book venue for offsite 25.2",
+   "who": "",
+   "when": "2026-03-07T11:30:00+01:00",
+   "snippet": "Due today",
+   "label": {
+    "u": 2,
+    "i": 3,
+    "r": 0.0,
+    "b": 0.6
+   }
+  },
+  {
+   "id": "m25-03",
+   "source": "gmail",
+   "title": "Quick question on the roadmap deck 25.3",
+   "who": "Priya Nair",
+   "when": "2026-03-07T04:30:00+01:00",
+   "snippet": "Please confirm when you can",
+   "label": {
+    "u": 3,
+    "i": 3,
+    "r": 0.95,
+    "b": 0.5
+   }
+  },
+  {
+   "id": "m25-04",
+   "source": "chat",
+   "title": "need a decision on the schedule 25.4",
+   "who": "Priya Nair",
+   "when": "2026-03-07T06:50:00+01:00",
+   "snippet": "Waiting on you",
+   "label": {
+    "u": 3,
+    "i": 2,
+    "r": 0.9,
+    "b": 0.7
+   }
+  },
+  {
+   "id": "m25-05",
+   "source": "gmail",
+   "title": "Can you cover the demo today 25.5",
+   "who": "Jonas Berg",
+   "when": "2026-03-07T02:30:00+01:00",
+   "snippet": "Deadline is today",
+   "label": {
+    "u": 2,
+    "i": 3,
+    "r": 0.8,
+    "b": 0.4
+   }
+  },
+  {
+   "id": "m25-06",
+   "source": "calendar",
+   "title": "Learning hour 25.6",
+   "who": "Tom Becker",
+   "when": "2026-03-07T16:30:00+01:00",
+   "snippet": "Optional",
+   "label": {
+    "u": 0,
+    "i": 1,
+    "r": 0.0,
+    "b": 0.0
+   }
+  },
+  {
+   "id": "m25-07",
+   "source": "calendar",
+   "title": "Team lunch 25.7",
+   "who": "Jonas Berg",
+   "when": "2026-03-07T16:30:00+01:00",
+   "snippet": "Optional",
+   "label": {
+    "u": 0,
+    "i": 1,
+    "r": 0.0,
+    "b": 0.0
+   }
+  },
+  {
+   "id": "m25-08",
+   "source": "tasks",
+   "title": "Rename old folders 25.8",
+   "who": "",
+   "when": null,
+   "snippet": "",
+   "label": {
+    "u": 1,
+    "i": 0,
+    "r": 0.0,
+    "b": 0.0
+   }
+  },
+  {
+   "id": "m25-09",
+   "source": "tasks",
+   "title": "Read industry newsletter 25.9",
+   "who": "",
+   "when": null,
+   "snippet": "",
+   "label": {
+    "u": 1,
+    "i": 0,
+    "r": 0.0,
+    "b": 0.0
+   }
+  },
+  {
+   "id": "m25-10",
+   "source": "gmail",
+   "title": "Parking lot repainting notice 25.10",
+   "who": "Ines Costa",
+   "when": "2026-03-06T19:30:00+01:00",
+   "snippet": "Nothing needed",
+   "label": {
+    "u": 0,
+    "i": 0,
+    "r": 0.0,
+    "b": 0.0
+   }
+  },
+  {
+   "id": "m25-11",
+   "source": "gmail",
+   "title": "Cafeteria menu for next week 25.11",
+   "who": "Ines Costa",
+   "when": "2026-03-06T19:30:00+01:00",
+   "snippet": "Nothing needed",
+   "label": {
+    "u": 0,
+    "i": 0,
+    "r": 0.0,
+    "b": 0.0
+   }
+  },
+  {
+   "id": "m25-12",
+   "source": "chat",
+   "title": "fyi the printer moved 25.12",
+   "who": "Ines Costa",
+   "when": "2026-03-06T22:30:00+01:00",
+   "snippet": "",
+   "label": {
+    "u": 0,
+    "i": 0,
+    "r": 0.1,
+    "b": 0.0
+   }
+  }
+ ],
+ "expected_top5": [
+  "m25-01",
+  "m25-02",
+  "m25-03",
+  "m25-04",
+  "m25-05"
+ ]
+}

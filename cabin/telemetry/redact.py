@@ -5,6 +5,7 @@ dict values are dropped by key name, and registered secret values are removed wh
 """
 from __future__ import annotations
 
+import logging
 import re
 import threading
 from typing import Any
@@ -109,3 +110,26 @@ def _walk(obj: Any, bio: bool) -> Any:
     if isinstance(obj, (set, frozenset)):
         return [_walk(v, bio) for v in obj]
     return _scrub(str(obj))
+
+
+_URL_QUERY = re.compile(r"(https?://[^\s\"'<>?#]+)[?#][^\s\"'<>]+")
+HTTP_LOGGERS = ("httpx", "httpx2", "httpcore")
+
+
+def strip_url_queries(text: str) -> str:
+    """``https://host/path?a=b#c`` becomes ``https://host/path?<redacted>``; method, host, path and status stay."""
+    return _URL_QUERY.sub(r"\1?<redacted>", text)
+
+
+class UrlQueryFilter(logging.Filter):
+    """Drops the query string and fragment of any URL in an HTTP client library's log record, so a name or a
+    token in a query never reaches a handler."""
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        if record.name.split(".")[0] in HTTP_LOGGERS:
+            try:
+                msg = record.getMessage()
+            except (TypeError, ValueError):
+                msg = str(record.msg)
+            record.msg, record.args = strip_url_queries(msg), None
+        return True

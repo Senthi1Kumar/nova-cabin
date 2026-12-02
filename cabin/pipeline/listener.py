@@ -36,6 +36,7 @@ from ..config import Settings
 from ..telemetry import otel
 from .echo import EchoGate
 from .frontend import build_frontend
+from .stt_parakeet_service import ParakeetCppSTTService
 from .stt_transcribe import TranscribeCppSTTService
 from .wake_gate import WakeDetectedFrame, WakeRejectedFrame
 
@@ -251,10 +252,13 @@ class ErrorLogger(BaseObserver):
 
 
 class Listener:
-    def __init__(self, source: EngineAudioSource, bridge: EngineBridge, stt: TranscribeCppSTTService,
+    def __init__(self, source: EngineAudioSource, bridge: EngineBridge,
+                 stt: TranscribeCppSTTService | ParakeetCppSTTService,
                  worker: PipelineWorker, *, watchdog_s: float = WATCHDOG_S,
-                 on_failure: Callable[[Listener], None] | None = None, clock=time.monotonic) -> None:
+                 on_failure: Callable[[Listener], None] | None = None,
+                 echo_gate: EchoGate | None = None, clock=time.monotonic) -> None:
         self.source, self.bridge, self.stt, self.worker = source, bridge, stt, worker
+        self.echo_gate = echo_gate
         self._runner: WorkerRunner | None = None
         self._run_task: asyncio.Task | None = None
         self._watchdog_s = watchdog_s
@@ -285,7 +289,7 @@ class Listener:
         except asyncio.TimeoutError:
             log.error("listener pipeline did not start within %.0fs", timeout)
         if not self.stt.ready:
-            log.error("Nemotron STT unavailable (%s)", self.stt.load_error or "pipeline did not start")
+            log.error("Pipeline STT unavailable (%s)", self.stt.load_error or "pipeline did not start")
             await self.stop()
             return False
         if self._watchdog_s > 0:
@@ -324,8 +328,24 @@ class Listener:
         self._last_push = now
         self.source.push_pcm(pcm, playback_db)
 
+    def begin_tap_listen(self) -> None:
+        fn = getattr(self.stt, "start_tap_turn", None)
+        if callable(fn):
+            fn()
+
+    def cancel_tap_listen(self) -> None:
+        fn = getattr(self.stt, "cancel_tap_turn", None)
+        if callable(fn):
+            fn()
+
+    def has_tap_audio(self) -> bool:
+        fn = getattr(self.stt, "has_tap_audio", None)
+        return bool(fn()) if callable(fn) else False
+
     def end_utterance(self) -> None:
         """Finish the utterance in progress now (tap to stop)."""
+        if self.echo_gate is not None:
+            self.echo_gate.clear_pending()
         asyncio.ensure_future(self.worker.queue_frame(VADUserStoppedSpeakingFrame(stop_secs=0.0)))
 
     async def stop(self) -> None:
@@ -347,38 +367,61 @@ class Listener:
                 pass
 
 
-def build_listener(settings: Settings, engine: ListenerEngine, *, stt: TranscribeCppSTTService | None = None,
+def build_listener(settings: Settings, engine: ListenerEngine, *,
+                   stt: TranscribeCppSTTService | ParakeetCppSTTService | None = None,
                    final_timeout_s: float = FINAL_TIMEOUT_S, fallback: Callable[[bytes], str] | None = None,
                    on_failure: Callable[[Listener], None] | None = None,
-                   on_turn_audio: Callable[[bytes], object] | None = None) -> Listener | None:
+                   on_turn_audio: Callable[[bytes], object] | None = None,
+                   on_tyto_window: Callable[[object, float], object] | None = None) -> Listener | None:
     """Assemble the pipeline, or return None (with the reason logged) when it cannot be built.
 
-    ``fallback`` (``pcm16 -> text``) answers a turn when Nemotron lags, errors or the SoC is hot;
+    ``fallback`` (``pcm16 -> text``) serves as the primary recogniser when ``STT_PROVIDER=parakeet`` (or when no
+    Nemotron model is configured), and otherwise backs up Nemotron when it lags, errors or the SoC is hot;
     ``on_failure`` is called when the listener watchdog finds the pipeline stuck."""
     try:
         policy = settings.stt_fallback()
-        stt = stt or TranscribeCppSTTService.from_settings(settings, vocabulary=_vocabulary)
+        pref = settings.get("STT_PROVIDER", "auto").strip().lower()
+
+        def _parakeet_primary():
+            return ParakeetCppSTTService(
+                fallback,
+                vocabulary=_vocabulary,
+                parakeet_partials=policy["parakeet_partials"],
+                on_turn_audio=on_turn_audio,
+            )
+
         if stt is None:
-            log.error("VOICE_PIPELINE=pipecat needs NEMOTRON_MODEL; using the legacy listener")
+            if pref == "parakeet" and fallback is not None:
+                stt = _parakeet_primary()
+            else:
+                stt = TranscribeCppSTTService.from_settings(settings, vocabulary=_vocabulary)
+                if stt is None and fallback is not None:
+                    stt = _parakeet_primary()
+        if stt is None:
+            log.error("VOICE_PIPELINE=pipecat needs NEMOTRON_MODEL or Parakeet; using the legacy listener")
             return None
-        if on_turn_audio is not None:
+        if on_turn_audio is not None and hasattr(stt, "_on_turn_audio"):
             stt._on_turn_audio = on_turn_audio
-        if fallback is not None:
+        if fallback is not None and hasattr(stt, "set_fallback"):
             stt.set_fallback(fallback, _thermal_hot(engine, policy["thermal_level"]))
-        front = build_frontend(settings, wake_required=engine.wake_required)
+        fe_kwargs: dict = {"wake_required": engine.wake_required}
+        if on_tyto_window is not None:
+            fe_kwargs["on_tyto_window"] = on_tyto_window
+            fe_kwargs["thermal_flags"] = getattr(engine, "thermal_flags", None)
+        front = build_frontend(settings, **fe_kwargs)
         source, bridge = EngineAudioSource(), EngineBridge(engine, final_timeout_s=final_timeout_s)
         gate = EchoGate(accepting=getattr(engine, "accepting_turns", None),
                         sensitivity=settings.num("VAD_SENSITIVITY", 0.6))
-        pipeline = Pipeline([source, *front.before_stt, gate, stt, *front.after_stt, bridge])
+        pipeline = Pipeline([source, *front.before_stt, gate, *front.pre_stt_enhance, stt, *front.after_stt, bridge])
         params = PipelineParams(audio_in_sample_rate=SAMPLE_RATE, enable_metrics=False, enable_heartbeats=True,
                                 heartbeats_period_secs=HEARTBEAT_PERIOD_S, heartbeats_monitor_secs=HEARTBEAT_MONITOR_S)
-        worker = PipelineWorker(pipeline, params=params, observers=[ErrorLogger()], cancel_on_idle_timeout=False,
+        worker = PipelineWorker(pipeline, params=params, observers=[ErrorLogger(), *front.observers], cancel_on_idle_timeout=False,
                               **otel.worker_kwargs("listener"))
         otel.attach(worker, "listener")
     except Exception:                                                # noqa: BLE001
         log.exception("could not build the Pipecat listener; using the legacy listener")
         return None
-    return Listener(source, bridge, stt, worker, watchdog_s=policy["watchdog_s"], on_failure=on_failure)
+    return Listener(source, bridge, stt, worker, watchdog_s=policy["watchdog_s"], on_failure=on_failure, echo_gate=gate)
 
 
 def _thermal_hot(engine, level: int) -> Callable[[], bool] | None:

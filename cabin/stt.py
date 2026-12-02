@@ -183,6 +183,8 @@ class _DeepgramLive:
 
 def make_stt(cfg: Settings, http: httpx.AsyncClient):
     pref = cfg.get("STT_PROVIDER", "auto").lower()
+    if pref == "nemotron":
+        return None             # streaming Nemotron in the Pipecat listener only; no batch recogniser is loaded
     lang = cfg.get("LOCALE", "en-US").split("-")[0]
     cands = {
         "deepgram": lambda: cfg.get("DEEPGRAM_API_KEY") and DeepgramSTT(

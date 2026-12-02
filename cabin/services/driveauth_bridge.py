@@ -1,14 +1,16 @@
 """Chooses the payment verifier: DriveOS's real voice/face ladder, or its simulated one.
 
 Both are driven through the same ``verify(timeout) -> AuthResult`` surface and the same DriveAuth decision
-engine (voice, then face, then a one-time code). The simulated verifier is used under ``--sim`` and whenever
-neither a usable voice path nor a face camera is present.
+engine (voice, then face, then a one-time code). The simulated verifier exists only when the app was started
+with ``--sim``. Otherwise a missing or broken verifier means no verification: the checkout is refused, and the
+build is retried at the next checkout.
 """
 from __future__ import annotations
 
 import collections
 import logging
 import threading
+import time
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
@@ -20,6 +22,7 @@ from .. import audio
 log = logging.getLogger("payment.bridge")
 
 OUTCOMES = ("accept", "impostor", "spoof", "unavailable")
+RETRY_S = 3.0
 
 
 class MicRing:
@@ -88,6 +91,9 @@ class VerifierBridge:
         self._voice: Any = None
         self._face: Any = None
         self._built = False
+        self._retry_at = 0.0
+        self.unavailable_reason = ""
+        self._build_lock = threading.RLock()
 
     def reset(self) -> None:
         """Forget the verifiers built so far; the next ``verifier_for`` rebuilds them (after an enrollment)."""
@@ -95,7 +101,9 @@ class VerifierBridge:
             self.ring.detach()
             self.ring = None
         self._built = False
+        self._retry_at = 0.0
         self._voice = self._face = self._sim = None
+        self.unavailable_reason = ""
         self.simulated = self._simulated_initial
 
     # construction ------------------------------------------------------------
@@ -104,40 +112,61 @@ class VerifierBridge:
         return BiometricsConfig(home=self.home / "driveos", sim_voice=self.sim_voice, sim_face=self.sim_face)
 
     def _build(self) -> None:
+        with self._build_lock:
+            self._build_once()
+
+    def _build_once(self) -> None:
         if self._built:
             return
+        now = time.monotonic()
+        if now < self._retry_at:
+            return
         self._built = True
-        if not self.simulated:
-            cfg = self._config()
-            try:
-                from driveos.biometrics.factory import (
-                    build_face_first,
-                    build_voice_first,
-                )
-                voice, why = build_voice_first(cfg, require_enrollment=True)
-                if voice is not None:
-                    self.ring = MicRing()
-                    self.ring.attach()
-                    voice.attach_audio(self.ring, _SessionTranscriber(self._get_stt or (lambda: None)))
-                face = None
-                if voice is not None:
-                    from driveos.biometrics.verifier import FaceFirstVerifier
-                    face = FaceFirstVerifier.sharing(voice)
-                else:
-                    face = build_face_first(cfg)
-                self._voice, self._face = voice, face
-                if voice is None and face is None:
-                    log.info("no usable voice or camera verifier (%s); using the simulated ladder", why)
-            except Exception as e:                                   # noqa: BLE001
-                log.info("real verifier unavailable (%s); using the simulated ladder", type(e).__name__)
-            if self._voice is None and self.ring is not None:
-                self.ring.detach()
-                self.ring = None
-            if self._voice is None and self._face is None:
-                self.simulated = True
         if self.simulated:
             from driveos.biometrics.sim import SimulatedVoiceFirstVerifier
             self._sim = SimulatedVoiceFirstVerifier(self._config(), step_s=self.step_s)
+            return
+        cfg = self._config()
+        why = ""
+        try:
+            from driveos.biometrics.factory import (
+                build_face_first,
+                build_voice_first,
+            )
+            voice, why = build_voice_first(cfg, require_enrollment=True)
+            if voice is not None:
+                self.ring = MicRing()
+                self.ring.attach()
+                voice.attach_audio(self.ring, _SessionTranscriber(self._get_stt or (lambda: None)))
+            face = None
+            if voice is not None:
+                from driveos.biometrics.verifier import FaceFirstVerifier
+                face = FaceFirstVerifier.sharing(voice)
+            else:
+                face = build_face_first(cfg)
+            self._voice, self._face = voice, face
+        except Exception as e:                                       # noqa: BLE001
+            self._voice = self._face = None
+            why = repr(e)
+        if self._voice is None and self.ring is not None:
+            self.ring.detach()
+            self.ring = None
+        if self._voice is None and self._face is None:
+            reason = str(why or "no voice enrollment and no face camera")
+            if reason != self.unavailable_reason:
+                log.warning("no usable voice or camera verifier (%s); checkouts are refused until one is "
+                            "available", reason)
+            self.unavailable_reason = reason
+            self._built = False                                      # retry at the next checkout
+            self._retry_at = time.monotonic() + RETRY_S              # but not on every card redraw
+        else:
+            self.unavailable_reason = ""
+
+    @property
+    def unavailable(self) -> bool:
+        """True when no verifier of either kind can run (never true under ``--sim``)."""
+        self._build()
+        return not self.simulated and self._voice is None and self._face is None
 
     def real_methods(self) -> list[str]:
         """Which real verifiers exist ("Voice ID", "Face ID"); builds them on first call."""
@@ -145,6 +174,14 @@ class VerifierBridge:
         if self.simulated:
             return []
         return [n for n, v in (("Voice ID", self._voice), ("Face ID", self._face)) if v is not None]
+
+    def face_client(self) -> Any | None:
+        """The F455 client behind the face rung (built on first use), or None when there is no real camera.
+        It serialises scans itself: a second scan while one runs reports ``Busy``."""
+        self._build()
+        if self.simulated:
+            return None
+        return getattr(getattr(self._face, "rung", None), "client", None)
 
     # use ---------------------------------------------------------------------
     def verifier_for(self, method: str, host) -> Any | None:
@@ -159,6 +196,20 @@ class VerifierBridge:
                 sim.set_outcome("voice", self.sim_voice)
             sim.set_outcome("face", self.sim_face)
             return sim
+        if method == "face":
+            if self._face is None:
+                self._built = False
+                self._retry_at = 0.0
+                self._build()
+            elif not getattr(self._face, "available", True):
+                client = getattr(getattr(self._face, "rung", None), "client", None)
+                if client is not None and hasattr(client, "_present"):
+                    client._present = None
+                if not getattr(self._face, "available", True):
+                    log.info("face rung unavailable; rebuilding verifier")
+                    self._built = False
+                    self._retry_at = 0.0
+                    self._build()
         chosen = self._voice if method == "voice" else self._face
         if chosen is not None:
             chosen.bind(host)

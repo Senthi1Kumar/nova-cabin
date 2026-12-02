@@ -171,3 +171,4 @@ def test_slow_transcriber_never_blocks_the_worker():
 def test_hooks_have_defaults():
     assert frontend.wake_required() is True
     assert frontend.wake_transcriber() is None
+

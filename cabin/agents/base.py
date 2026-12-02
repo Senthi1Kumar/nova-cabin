@@ -22,6 +22,7 @@ class AgentRequest:
     context: dict = field(default_factory=dict)
     progress: Callable[[str], Awaitable[None]] | None = None   # set when run as a background job
     budget_s: float | None = None                              # the job's time budget, when run as a job
+    update: Callable[[dict], Awaitable[None]] | None = None    # structured job state: topics, credits, question
 
     @property
     def is_job(self) -> bool:
@@ -33,8 +34,17 @@ class AgentRequest:
             return
         try:
             await self.progress(text)
-        except Exception:                                            # noqa: BLE001
+        except Exception:
             log.debug("progress report dropped", exc_info=True)
+
+    async def report_data(self, **fields) -> None:
+        """Structured job state for the screen (topics, credits, question); a no-op outside a background job."""
+        if self.update is None:
+            return
+        try:
+            await self.update(fields)
+        except Exception:
+            log.debug("data report dropped", exc_info=True)
 
 
 @dataclass
@@ -70,6 +80,10 @@ class Agent:
     def timeout_s(self) -> float:
         cfg = getattr(self.engine, "cfg", None)
         return cfg.num("AGENT_TIMEOUT_S", DEFAULT_TIMEOUT_S) if cfg is not None else DEFAULT_TIMEOUT_S
+
+    def job_budget_s(self, cfg) -> float | None:
+        """Time budget for a background job of this agent; None means the shared job default."""
+        return None
 
     def wants_job(self, request: AgentRequest) -> bool:
         """Whether this request is long-running enough to run as a background job when the agent is

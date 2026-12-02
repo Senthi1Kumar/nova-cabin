@@ -19,9 +19,9 @@ from collections import Counter
 from pathlib import Path
 from typing import Any
 
-from .redact import add_secret, redact
-from .sink import Sink
 from . import otel
+from .redact import HTTP_LOGGERS, UrlQueryFilter, add_secret, redact
+from .sink import Sink
 from .spans import Span, TurnSpans
 
 __all__ = ["Span", "Telemetry", "TurnSpans", "get", "install", "install_logging", "redact", "reset"]
@@ -257,11 +257,21 @@ class _Tee:
         return getattr(self._real, item)
 
 
+def protect_http_logs() -> None:
+    """Strip URL query strings from HTTP client log records on every handler that exists now (console included)
+    and on the client loggers themselves."""
+    for target in (*logging.getLogger().handlers, *(logging.getLogger(n) for n in HTTP_LOGGERS)):
+        if not any(isinstance(f, UrlQueryFilter) for f in target.filters):
+            target.addFilter(UrlQueryFilter())
+
+
 def install_logging(cfg=None) -> Telemetry:
+    protect_http_logs()
     tel = install(cfg)
     if tel.sink is None or tel._cleanup:
         return tel
     handler = _JsonlHandler(tel)
+    handler.addFilter(UrlQueryFilter())
     root = logging.getLogger()
     root.addHandler(handler)
     out, err = sys.stdout, sys.stderr

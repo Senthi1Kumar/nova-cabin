@@ -90,22 +90,43 @@ class PhononTTS:
         weights = [_weight(w) for w in words]
         done = 0
         elapsed = 0.0
+        first_min = int(TTS_SR * FIRST_CHUNK_S)
+        lead: list[np.ndarray] = []
+        lead_samples = 0
+        primed = False
+
+        def _emit(chunk: np.ndarray) -> Speech:
+            nonlocal done, elapsed
+            dur = len(chunk) / TTS_SR
+            budget = (elapsed + dur) / _SEC_PER_WEIGHT
+            nxt, acc = done, sum(weights[:done])
+            while nxt < len(words) and acc + weights[nxt] / 2 <= budget:
+                acc += weights[nxt]
+                nxt += 1
+            local = estimate_words(" ".join(words[done:nxt]), dur) if nxt > done else []
+            done, elapsed = nxt, elapsed + dur
+            return Speech(to_pcm16(chunk), local)
+
         try:
             while True:
                 item = await q.get()
                 if isinstance(item, Exception):
                     raise item
                 if item is None:
+                    if lead:
+                        chunk = np.concatenate(lead)
+                        lead.clear()
+                        yield _emit(chunk)
                     break
-                dur = len(item) / TTS_SR
-                budget = (elapsed + dur) / _SEC_PER_WEIGHT
-                nxt, acc = done, sum(weights[:done])
-                while nxt < len(words) and acc + weights[nxt] / 2 <= budget:
-                    acc += weights[nxt]
-                    nxt += 1
-                local = estimate_words(" ".join(words[done:nxt]), dur) if nxt > done else []
-                done, elapsed = nxt, elapsed + dur
-                yield Speech(to_pcm16(item), local)
+                if not primed:
+                    lead.append(item)
+                    lead_samples += len(item)
+                    if lead_samples < first_min:
+                        continue
+                    item = np.concatenate(lead)
+                    lead.clear()
+                    primed = True
+                yield _emit(item)
             if done < len(words):                        # words the rate estimate has not placed yet
                 yield Speech(b"", estimate_words(" ".join(words[done:]), 0.3))
         finally:
@@ -122,6 +143,7 @@ class PhononTTS:
 
 _SEC_PER_WEIGHT = 0.07
 DEFAULT_PAUSE_MS = 220
+FIRST_CHUNK_S = 0.25
 
 
 def _pause_ms() -> int:

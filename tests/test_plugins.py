@@ -5,9 +5,11 @@ import types
 from cabin import plugins
 
 EXPECTED = (
-    "cabin.commerce", "cabin.payment", "cabin.vehicle_tools", "cabin.thermal",
+    "cabin.events", "cabin.commerce", "cabin.payment", "cabin.vehicle_tools", "cabin.thermal",
     "cabin.frontend.plugin", "cabin.nav.plugin", "cabin.memory.plugin",
-    "cabin.telemetry.plugin", "cabin.driver.plugin", "cabin.agents.plugin",
+    "cabin.telemetry.plugin", "cabin.services.openrouter_credits", "cabin.google.plugin",
+    "cabin.driver.plugin", "cabin.agents.plugin", "cabin.guard.plugin", "cabin.vision.plugin",
+    "cabin.presence.plugin", "cabin.brief.plugin", "cabin.home.plugin",
 )
 
 
@@ -53,3 +55,13 @@ def test_plugins_off_by_short_name(monkeypatch, caplog):
     assert "cabin.commerce" not in installed
     assert "cabin.payment" in loaded
     assert "plugin cabin.commerce disabled" in caplog.text
+
+
+def test_absent_new_plugins_do_not_stop_the_rest(monkeypatch):
+    monkeypatch.delenv("NOVA_PLUGINS_OFF", raising=False)
+    absent = {"cabin.guard.plugin", "cabin.vision.plugin", "cabin.presence.plugin",
+              "cabin.brief.plugin", "cabin.home.plugin"}
+    installed: list[str] = []
+    monkeypatch.setattr(importlib, "import_module", _fake_import(installed, missing=absent))
+    loaded = plugins.load(_Engine())
+    assert loaded == [m for m in EXPECTED if m not in absent]

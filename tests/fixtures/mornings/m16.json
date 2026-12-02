@@ -1,0 +1,181 @@
+{
+ "now": "2026-03-18T07:30:00+01:00",
+ "eta_min": 20,
+ "items": [
+  {
+   "id": "m16-01",
+   "source": "calendar",
+   "title": "Sprint planning 16.1",
+   "who": "Priya Nair",
+   "when": "2026-03-18T08:40:00+01:00",
+   "snippet": "Agenda attached",
+   "label": {
+    "u": 3,
+    "i": 3,
+    "r": 0.1,
+    "b": 0.9
+   }
+  },
+  {
+   "id": "m16-02",
+   "source": "tasks",
+   "title": "Book venue for offsite 16.2",
+   "who": "",
+   "when": "2026-03-18T10:30:00+01:00",
+   "snippet": "Due today",
+   "label": {
+    "u": 2,
+    "i": 3,
+    "r": 0.0,
+    "b": 0.6
+   }
+  },
+  {
+   "id": "m16-03",
+   "source": "gmail",
+   "title": "Contract draft waiting on you 16.3",
+   "who": "Omar Haddad",
+   "when": "2026-03-18T04:30:00+01:00",
+   "snippet": "Please confirm when you can",
+   "label": {
+    "u": 3,
+    "i": 3,
+    "r": 0.95,
+    "b": 0.5
+   }
+  },
+  {
+   "id": "m16-04",
+   "source": "chat",
+   "title": "are you still joining the 10am? 16.4",
+   "who": "Hana Kim",
+   "when": "2026-03-18T06:50:00+01:00",
+   "snippet": "Waiting on you",
+   "label": {
+    "u": 3,
+    "i": 2,
+    "r": 0.9,
+    "b": 0.7
+   }
+  },
+  {
+   "id": "m16-05",
+   "source": "gmail",
+   "title": "Can you cover the demo today 16.5",
+   "who": "Arjun Mehta",
+   "when": "2026-03-18T02:30:00+01:00",
+   "snippet": "Deadline is today",
+   "label": {
+    "u": 2,
+    "i": 3,
+    "r": 0.8,
+    "b": 0.4
+   }
+  },
+  {
+   "id": "m16-06",
+   "source": "calendar",
+   "title": "Optional town hall 16.6",
+   "who": "Priya Nair",
+   "when": "2026-03-18T15:30:00+01:00",
+   "snippet": "Optional",
+   "label": {
+    "u": 0,
+    "i": 1,
+    "r": 0.0,
+    "b": 0.0
+   }
+  },
+  {
+   "id": "m16-07",
+   "source": "calendar",
+   "title": "Coffee chat 16.7",
+   "who": "Marc Dubois",
+   "when": "2026-03-18T16:30:00+01:00",
+   "snippet": "Optional",
+   "label": {
+    "u": 0,
+    "i": 1,
+    "r": 0.0,
+    "b": 0.0
+   }
+  },
+  {
+   "id": "m16-08",
+   "source": "tasks",
+   "title": "Rename old folders 16.8",
+   "who": "",
+   "when": null,
+   "snippet": "",
+   "label": {
+    "u": 1,
+    "i": 0,
+    "r": 0.0,
+    "b": 0.0
+   }
+  },
+  {
+   "id": "m16-09",
+   "source": "tasks",
+   "title": "Read industry newsletter 16.9",
+   "who": "",
+   "when": null,
+   "snippet": "",
+   "label": {
+    "u": 1,
+    "i": 0,
+    "r": 0.0,
+    "b": 0.0
+   }
+  },
+  {
+   "id": "m16-10",
+   "source": "gmail",
+   "title": "Weekly digest from the wiki 16.10",
+   "who": "Arjun Mehta",
+   "when": "2026-03-17T19:30:00+01:00",
+   "snippet": "Nothing needed",
+   "label": {
+    "u": 0,
+    "i": 0,
+    "r": 0.0,
+    "b": 0.0
+   }
+  },
+  {
+   "id": "m16-11",
+   "source": "gmail",
+   "title": "Reminder: badge photo day 16.11",
+   "who": "Sofia Rossi",
+   "when": "2026-03-17T19:30:00+01:00",
+   "snippet": "Nothing needed",
+   "label": {
+    "u": 0,
+    "i": 0,
+    "r": 0.0,
+    "b": 0.0
+   }
+  },
+  {
+   "id": "m16-12",
+   "source": "chat",
+   "title": "lol nice 16.12",
+   "who": "Lena Fischer",
+   "when": "2026-03-17T22:30:00+01:00",
+   "snippet": "",
+   "label": {
+    "u": 0,
+    "i": 0,
+    "r": 0.1,
+    "b": 0.0
+   }
+  }
+ ],
+ "expected_top5": [
+  "m16-01",
+  "m16-02",
+  "m16-03",
+  "m16-04",
+  "m16-05"
+ ]
+}

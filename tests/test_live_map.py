@@ -237,3 +237,18 @@ def test_simplify_accepts_list_points_and_short_input():
     assert simplify(pts, 20) is pts
     out = simplify([list(p) for p in _wiggly_route(500, 4)], 30)
     assert all(isinstance(p, list) for p in out) and len(out) <= 30
+
+
+def test_live_map_snaps_from_no_fix_to_stationary_real_fix(monkeypatch):
+    monkeypatch.setattr("cabin.nav.live_map.load_library", lambda: None)
+    eng = _engine()
+    live = LiveMap(eng)
+    live._lib, live._map = _Lib(), 1
+    live.on_gps({"fix_state": "no_fix", "lat": 37.4419, "lon": -122.1430, "stationary": True, "speed_mps": 0.0})
+    assert live._warmed is False
+    live.on_gps({
+        "fix_state": "fix", "lat": 10.9130, "lon": 78.6969,
+        "stationary": True, "speed_mps": 0.0, "accuracy_m": 60.0,
+    })
+    assert live._fix["lat"] == 10.9130 and live._fix["lon"] == 78.6969
+    assert any(c[0] == "nova_map_follow" for c in live._lib.calls)

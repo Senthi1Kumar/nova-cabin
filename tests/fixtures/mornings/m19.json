@@ -1,0 +1,181 @@
+{
+ "now": "2026-03-21T07:30:00+01:00",
+ "eta_min": 10,
+ "items": [
+  {
+   "id": "m19-01",
+   "source": "calendar",
+   "title": "Supplier call 19.1",
+   "who": "Priya Nair",
+   "when": "2026-03-21T08:17:00+01:00",
+   "snippet": "Agenda attached",
+   "label": {
+    "u": 3,
+    "i": 3,
+    "r": 0.1,
+    "b": 0.9
+   }
+  },
+  {
+   "id": "m19-02",
+   "source": "tasks",
+   "title": "Finish release notes 19.2",
+   "who": "",
+   "when": "2026-03-21T09:30:00+01:00",
+   "snippet": "Due today",
+   "label": {
+    "u": 2,
+    "i": 3,
+    "r": 0.0,
+    "b": 0.6
+   }
+  },
+  {
+   "id": "m19-03",
+   "source": "gmail",
+   "title": "Quick question on the roadmap deck 19.3",
+   "who": "Marc Dubois",
+   "when": "2026-03-21T04:30:00+01:00",
+   "snippet": "Please confirm when you can",
+   "label": {
+    "u": 3,
+    "i": 3,
+    "r": 0.95,
+    "b": 0.5
+   }
+  },
+  {
+   "id": "m19-04",
+   "source": "chat",
+   "title": "need a decision on the schedule 19.4",
+   "who": "Jonas Berg",
+   "when": "2026-03-21T06:50:00+01:00",
+   "snippet": "Waiting on you",
+   "label": {
+    "u": 3,
+    "i": 2,
+    "r": 0.9,
+    "b": 0.7
+   }
+  },
+  {
+   "id": "m19-05",
+   "source": "gmail",
+   "title": "Contract draft waiting on you 19.5",
+   "who": "Jonas Berg",
+   "when": "2026-03-21T02:30:00+01:00",
+   "snippet": "Deadline is today",
+   "label": {
+    "u": 2,
+    "i": 3,
+    "r": 0.8,
+    "b": 0.4
+   }
+  },
+  {
+   "id": "m19-06",
+   "source": "calendar",
+   "title": "Coffee chat 19.6",
+   "who": "Tom Becker",
+   "when": "2026-03-21T15:30:00+01:00",
+   "snippet": "Optional",
+   "label": {
+    "u": 0,
+    "i": 1,
+    "r": 0.0,
+    "b": 0.0
+   }
+  },
+  {
+   "id": "m19-07",
+   "source": "calendar",
+   "title": "Learning hour 19.7",
+   "who": "Marc Dubois",
+   "when": "2026-03-21T15:30:00+01:00",
+   "snippet": "Optional",
+   "label": {
+    "u": 0,
+    "i": 1,
+    "r": 0.0,
+    "b": 0.0
+   }
+  },
+  {
+   "id": "m19-08",
+   "source": "tasks",
+   "title": "Tidy shared drive 19.8",
+   "who": "",
+   "when": null,
+   "snippet": "",
+   "label": {
+    "u": 1,
+    "i": 0,
+    "r": 0.0,
+    "b": 0.0
+   }
+  },
+  {
+   "id": "m19-09",
+   "source": "tasks",
+   "title": "Read industry newsletter 19.9",
+   "who": "",
+   "when": null,
+   "snippet": "",
+   "label": {
+    "u": 1,
+    "i": 0,
+    "r": 0.0,
+    "b": 0.0
+   }
+  },
+  {
+   "id": "m19-10",
+   "source": "gmail",
+   "title": "Cafeteria menu for next week 19.10",
+   "who": "Priya Nair",
+   "when": "2026-03-20T19:30:00+01:00",
+   "snippet": "Nothing needed",
+   "label": {
+    "u": 0,
+    "i": 0,
+    "r": 0.0,
+    "b": 0.0
+   }
+  },
+  {
+   "id": "m19-11",
+   "source": "gmail",
+   "title": "Reminder: badge photo day 19.11",
+   "who": "Jonas Berg",
+   "when": "2026-03-20T19:30:00+01:00",
+   "snippet": "Nothing needed",
+   "label": {
+    "u": 0,
+    "i": 0,
+    "r": 0.0,
+    "b": 0.0
+   }
+  },
+  {
+   "id": "m19-12",
+   "source": "chat",
+   "title": "thanks, no rush 19.12",
+   "who": "Tom Becker",
+   "when": "2026-03-20T22:30:00+01:00",
+   "snippet": "",
+   "label": {
+    "u": 0,
+    "i": 0,
+    "r": 0.1,
+    "b": 0.0
+   }
+  }
+ ],
+ "expected_top5": [
+  "m19-01",
+  "m19-02",
+  "m19-03",
+  "m19-04",
+  "m19-05"
+ ]
+}

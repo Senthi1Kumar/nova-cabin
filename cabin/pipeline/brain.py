@@ -293,10 +293,15 @@ class BrainTurn:
         if self.after_bind is not None:
             self.after_bind()
 
-    def sync_tools(self) -> None:
-        """Pick up tools registered after the pipeline was built."""
+    def sync_tools(self, user_text: str = "") -> None:
+        """Pick up tools registered after the pipeline was built and narrow schemas per turn."""
         if tool_names(self.e.tools.schemas) != self._bound:
             self.bind_tools()
+        orch = getattr(self.e, "orchestrator", None)
+        if orch is not None and user_text:
+            selected = orch.select_tools(self.e.tools.schemas, user_text)
+            if selected:
+                self.context.set_tools(tools_schema(selected))
 
     def inferences(self) -> int:
         """Model rounds started this turn."""

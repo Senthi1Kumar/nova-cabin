@@ -1,0 +1,222 @@
+{
+ "plan": {
+  "purpose": "general",
+  "audience_note": "A driver curious about current EV charging regulation in India.",
+  "subtopics": [
+   {
+    "title": "National charging guidelines",
+    "queries": [
+     "National charging guidelines India"
+    ]
+   },
+   {
+    "title": "Tariff rules",
+    "queries": [
+     "Tariff rules India"
+    ]
+   },
+   {
+    "title": "Home charging",
+    "queries": [
+     "Home charging India"
+    ]
+   },
+   {
+    "title": "Public station standards",
+    "queries": [
+     "Public station standards India"
+    ]
+   }
+  ]
+ },
+ "search": {
+  "National charging guidelines India": [
+   {
+    "url": "https://powermin.gov.in/ev-guidelines",
+    "title": "Ministry of Power",
+    "snippet": "The Ministry of Power issued revised EV charging infrastructure guidelines.",
+    "date": ""
+   },
+   {
+    "url": "https://www.livemint.com/ev-charging-rules",
+    "title": "Mint",
+    "snippet": "The Ministry of Power issued revised EV charging infrastructure guidelines.",
+    "date": ""
+   }
+  ],
+  "Tariff rules India": [
+   {
+    "url": "https://beeindia.gov.in/ev",
+    "title": "BEE",
+    "snippet": "Charging station tariffs are capped relative to the electricity supply tariff.",
+    "date": ""
+   },
+   {
+    "url": "https://economictimes.indiatimes.com/ev-tariff",
+    "title": "Economic Times",
+    "snippet": "Charging station tariffs are capped relative to the electricity supply tariff.",
+    "date": ""
+   }
+  ],
+  "Home charging India": [
+   {
+    "url": "https://www.thehindu.com/ev-home-charging",
+    "title": "The Hindu",
+    "snippet": "Residents may install a charger at home with a separate connection.",
+    "date": ""
+   }
+  ],
+  "Public station standards India": [
+   {
+    "url": "https://www.bis.gov.in/ev-standards",
+    "title": "BIS",
+    "snippet": "Public stations must support common connector standards such as CCS2.",
+    "date": ""
+   },
+   {
+    "url": "https://www.autocarindia.com/ccs2",
+    "title": "Autocar India",
+    "snippet": "Public stations must support common connector standards such as CCS2.",
+    "date": ""
+   }
+  ],
+  "*": []
+ },
+ "findings": {
+  "National charging guidelines": [
+   {
+    "text": "The Ministry of Power issued revised EV charging infrastructure guidelines.",
+    "status": "confirmed",
+    "sources": [
+     {
+      "url": "https://powermin.gov.in/ev-guidelines",
+      "title": "Ministry of Power",
+      "primary": true
+     },
+     {
+      "url": "https://www.livemint.com/ev-charging-rules",
+      "title": "Mint"
+     }
+    ]
+   }
+  ],
+  "Tariff rules": [
+   {
+    "text": "Charging station tariffs are capped relative to the electricity supply tariff.",
+    "status": "confirmed",
+    "sources": [
+     {
+      "url": "https://beeindia.gov.in/ev",
+      "title": "BEE"
+     },
+     {
+      "url": "https://economictimes.indiatimes.com/ev-tariff",
+      "title": "Economic Times"
+     }
+    ]
+   }
+  ],
+  "Home charging": [
+   {
+    "text": "Residents may install a charger at home with a separate connection.",
+    "status": "single_source",
+    "sources": [
+     {
+      "url": "https://www.thehindu.com/ev-home-charging",
+      "title": "The Hindu"
+     }
+    ]
+   }
+  ],
+  "Public station standards": [
+   {
+    "text": "Public stations must support common connector standards such as CCS2.",
+    "status": "confirmed",
+    "sources": [
+     {
+      "url": "https://www.bis.gov.in/ev-standards",
+      "title": "BIS",
+      "primary": true
+     },
+     {
+      "url": "https://www.autocarindia.com/ccs2",
+      "title": "Autocar India"
+     }
+    ]
+   }
+  ]
+ },
+ "brief": {
+  "title": "India EV charging rules",
+  "overview": "India revised its EV charging guidelines. Tariffs are capped, home charging is allowed with a separate connection, and public stations must support CCS2.",
+  "sections": [
+   {
+    "heading": "National charging guidelines",
+    "bullets": [
+     "The Ministry of Power issued revised EV charging infrastructure guidelines."
+    ],
+    "confidence": "medium"
+   },
+   {
+    "heading": "Tariff rules",
+    "bullets": [
+     "Charging station tariffs are capped relative to the electricity supply tariff."
+    ],
+    "confidence": "medium"
+   },
+   {
+    "heading": "Home charging",
+    "bullets": [
+     "Residents may install a charger at home with a separate connection."
+    ],
+    "confidence": "medium"
+   },
+   {
+    "heading": "Public station standards",
+    "bullets": [
+     "Public stations must support common connector standards such as CCS2."
+    ],
+    "confidence": "medium"
+   }
+  ],
+  "talking_points": [
+   "Open with the most recent development."
+  ],
+  "questions_to_ask": [
+   "What is the next milestone?"
+  ],
+  "sources": [
+   {
+    "url": "https://powermin.gov.in/ev-guidelines",
+    "title": "Ministry of Power",
+    "primary": true
+   },
+   {
+    "url": "https://www.livemint.com/ev-charging-rules",
+    "title": "Mint"
+   },
+   {
+    "url": "https://beeindia.gov.in/ev",
+    "title": "BEE"
+   },
+   {
+    "url": "https://economictimes.indiatimes.com/ev-tariff",
+    "title": "Economic Times"
+   },
+   {
+    "url": "https://www.thehindu.com/ev-home-charging",
+    "title": "The Hindu"
+   },
+   {
+    "url": "https://www.bis.gov.in/ev-standards",
+    "title": "BIS",
+    "primary": true
+   },
+   {
+    "url": "https://www.autocarindia.com/ccs2",
+    "title": "Autocar India"
+   }
+  ],
+  "not_covered": []
+ }
+}

@@ -76,7 +76,7 @@ class _SafeExporter:
             return SpanExportResult.FAILURE
         try:
             return self._inner.export(spans)
-        except Exception:                                            # noqa: BLE001
+        except Exception:
             self._dead = True
             log.exception("trace export failed; tracing export is off for this run")
             return SpanExportResult.FAILURE
@@ -116,7 +116,9 @@ def setup_tracing(settings, exporter=None) -> bool:
             from opentelemetry.sdk.trace import TracerProvider
             from opentelemetry.sdk.trace.export import BatchSpanProcessor
             if exporter is None:
-                from opentelemetry.exporter.otlp.proto.http.trace_exporter import OTLPSpanExporter
+                from opentelemetry.exporter.otlp.proto.http.trace_exporter import (
+                    OTLPSpanExporter,
+                )
                 exporter = OTLPSpanExporter(endpoint=_traces_url(_get(settings, "OTEL_EXPORTER_OTLP_ENDPOINT",
                                                                        DEFAULT_ENDPOINT)), timeout=5)
             resource = Resource.create({
@@ -128,7 +130,7 @@ def setup_tracing(settings, exporter=None) -> bool:
             provider = TracerProvider(resource=resource)
             provider.add_span_processor(BatchSpanProcessor(_SafeExporter(exporter)))
             trace.set_tracer_provider(provider)
-        except Exception:                                            # noqa: BLE001
+        except Exception:
             log.exception("could not start OpenTelemetry tracing; it stays off")
             return False
         _provider, _session_id = provider, uuid.uuid4().hex[:16]
@@ -199,5 +201,17 @@ def turn_done(rec: dict) -> None:
                     "ttfa_ms"):
             if rec.get(key) is not None:
                 span.set_attribute(f"nova.{key}", float(rec[key]))
+    except Exception:                                                # noqa: BLE001, S110
+        pass
+
+
+def span_event(name: str, attributes: dict | None = None) -> None:
+    """Add an event to the open turn span (none open, or tracing off: dropped)."""
+    if _provider is None:
+        return
+    try:
+        span = _current_span()
+        if span is not None:
+            span.add_event(name, attributes=attributes or {})
     except Exception:                                                # noqa: BLE001, S110
         pass

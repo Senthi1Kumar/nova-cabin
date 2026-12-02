@@ -30,6 +30,7 @@ from cabin.tts import Speech, estimate_words
 PIPECAT_INCREMENT = 6
 
 ROOT = Path(__file__).resolve().parents[1]
+TURN_START_WAIT_S = 30.0       # an upper bound for a loaded host, not a delay
 
 
 # ── scripted LLM ────────────────────────────────────────────────
@@ -161,10 +162,12 @@ class Rig:
             return
         eng._turn = None                      # a finished earlier turn must not stand in for this one
         eng.submit_text(text)
-        for _ in range(100):
+        # submit_text registers the turn after it has cancelled the previous one, which on the real pipeline
+        # crosses several tasks; wait on that condition, not on a fixed number of loop passes.
+        deadline = time.monotonic() + TURN_START_WAIT_S
+        while eng._turn is None:
+            assert time.monotonic() < deadline, "submit_text never registered a turn"
             await asyncio.sleep(0)
-            if eng._turn is not None:
-                break
         try:
             await eng._turn
         except asyncio.CancelledError:

@@ -1,0 +1,181 @@
+{
+ "now": "2026-03-03T07:30:00+01:00",
+ "eta_min": 15,
+ "items": [
+  {
+   "id": "m21-01",
+   "source": "calendar",
+   "title": "Sprint planning 21.1",
+   "who": "Priya Nair",
+   "when": "2026-03-03T08:54:00+01:00",
+   "snippet": "Agenda attached",
+   "label": {
+    "u": 3,
+    "i": 3,
+    "r": 0.1,
+    "b": 0.9
+   }
+  },
+  {
+   "id": "m21-02",
+   "source": "tasks",
+   "title": "Approve vendor quote 21.2",
+   "who": "",
+   "when": "2026-03-03T11:30:00+01:00",
+   "snippet": "Due today",
+   "label": {
+    "u": 2,
+    "i": 3,
+    "r": 0.0,
+    "b": 0.6
+   }
+  },
+  {
+   "id": "m21-03",
+   "source": "gmail",
+   "title": "Can you cover the demo today 21.3",
+   "who": "Omar Haddad",
+   "when": "2026-03-03T04:30:00+01:00",
+   "snippet": "Please confirm when you can",
+   "label": {
+    "u": 3,
+    "i": 3,
+    "r": 0.95,
+    "b": 0.5
+   }
+  },
+  {
+   "id": "m21-04",
+   "source": "chat",
+   "title": "can you look at the build failure 21.4",
+   "who": "Omar Haddad",
+   "when": "2026-03-03T06:50:00+01:00",
+   "snippet": "Waiting on you",
+   "label": {
+    "u": 3,
+    "i": 2,
+    "r": 0.9,
+    "b": 0.7
+   }
+  },
+  {
+   "id": "m21-05",
+   "source": "gmail",
+   "title": "Contract draft waiting on you 21.5",
+   "who": "Ines Costa",
+   "when": "2026-03-03T02:30:00+01:00",
+   "snippet": "Deadline is today",
+   "label": {
+    "u": 2,
+    "i": 3,
+    "r": 0.8,
+    "b": 0.4
+   }
+  },
+  {
+   "id": "m21-06",
+   "source": "calendar",
+   "title": "Social hour 21.6",
+   "who": "Arjun Mehta",
+   "when": "2026-03-03T14:30:00+01:00",
+   "snippet": "Optional",
+   "label": {
+    "u": 0,
+    "i": 1,
+    "r": 0.0,
+    "b": 0.0
+   }
+  },
+  {
+   "id": "m21-07",
+   "source": "calendar",
+   "title": "Team lunch 21.7",
+   "who": "Marc Dubois",
+   "when": "2026-03-03T16:30:00+01:00",
+   "snippet": "Optional",
+   "label": {
+    "u": 0,
+    "i": 1,
+    "r": 0.0,
+    "b": 0.0
+   }
+  },
+  {
+   "id": "m21-08",
+   "source": "tasks",
+   "title": "Update desk plant roster 21.8",
+   "who": "",
+   "when": null,
+   "snippet": "",
+   "label": {
+    "u": 1,
+    "i": 0,
+    "r": 0.0,
+    "b": 0.0
+   }
+  },
+  {
+   "id": "m21-09",
+   "source": "tasks",
+   "title": "Tidy shared drive 21.9",
+   "who": "",
+   "when": null,
+   "snippet": "",
+   "label": {
+    "u": 1,
+    "i": 0,
+    "r": 0.0,
+    "b": 0.0
+   }
+  },
+  {
+   "id": "m21-10",
+   "source": "gmail",
+   "title": "Parking lot repainting notice 21.10",
+   "who": "Arjun Mehta",
+   "when": "2026-03-02T19:30:00+01:00",
+   "snippet": "Nothing needed",
+   "label": {
+    "u": 0,
+    "i": 0,
+    "r": 0.0,
+    "b": 0.0
+   }
+  },
+  {
+   "id": "m21-11",
+   "source": "gmail",
+   "title": "Parking lot repainting notice 21.11",
+   "who": "Priya Nair",
+   "when": "2026-03-02T19:30:00+01:00",
+   "snippet": "Nothing needed",
+   "label": {
+    "u": 0,
+    "i": 0,
+    "r": 0.0,
+    "b": 0.0
+   }
+  },
+  {
+   "id": "m21-12",
+   "source": "chat",
+   "title": "fyi the printer moved 21.12",
+   "who": "Hana Kim",
+   "when": "2026-03-02T22:30:00+01:00",
+   "snippet": "",
+   "label": {
+    "u": 0,
+    "i": 0,
+    "r": 0.1,
+    "b": 0.0
+   }
+  }
+ ],
+ "expected_top5": [
+  "m21-01",
+  "m21-02",
+  "m21-03",
+  "m21-04",
+  "m21-05"
+ ]
+}

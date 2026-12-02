@@ -1,0 +1,181 @@
+{
+ "now": "2026-03-10T07:30:00+01:00",
+ "eta_min": 10,
+ "items": [
+  {
+   "id": "m28-01",
+   "source": "calendar",
+   "title": "Hiring panel 28.1",
+   "who": "Priya Nair",
+   "when": "2026-03-10T08:18:00+01:00",
+   "snippet": "Agenda attached",
+   "label": {
+    "u": 3,
+    "i": 3,
+    "r": 0.1,
+    "b": 0.9
+   }
+  },
+  {
+   "id": "m28-02",
+   "source": "tasks",
+   "title": "Finish release notes 28.2",
+   "who": "",
+   "when": "2026-03-10T11:30:00+01:00",
+   "snippet": "Due today",
+   "label": {
+    "u": 2,
+    "i": 3,
+    "r": 0.0,
+    "b": 0.6
+   }
+  },
+  {
+   "id": "m28-03",
+   "source": "gmail",
+   "title": "Contract draft waiting on you 28.3",
+   "who": "Arjun Mehta",
+   "when": "2026-03-10T04:30:00+01:00",
+   "snippet": "Please confirm when you can",
+   "label": {
+    "u": 3,
+    "i": 3,
+    "r": 0.95,
+    "b": 0.5
+   }
+  },
+  {
+   "id": "m28-04",
+   "source": "chat",
+   "title": "can you look at the build failure 28.4",
+   "who": "Omar Haddad",
+   "when": "2026-03-10T06:50:00+01:00",
+   "snippet": "Waiting on you",
+   "label": {
+    "u": 3,
+    "i": 2,
+    "r": 0.9,
+    "b": 0.7
+   }
+  },
+  {
+   "id": "m28-05",
+   "source": "gmail",
+   "title": "Quick question on the roadmap deck 28.5",
+   "who": "Arjun Mehta",
+   "when": "2026-03-10T02:30:00+01:00",
+   "snippet": "Deadline is today",
+   "label": {
+    "u": 2,
+    "i": 3,
+    "r": 0.8,
+    "b": 0.4
+   }
+  },
+  {
+   "id": "m28-06",
+   "source": "calendar",
+   "title": "Optional town hall 28.6",
+   "who": "Lena Fischer",
+   "when": "2026-03-10T15:30:00+01:00",
+   "snippet": "Optional",
+   "label": {
+    "u": 0,
+    "i": 1,
+    "r": 0.0,
+    "b": 0.0
+   }
+  },
+  {
+   "id": "m28-07",
+   "source": "calendar",
+   "title": "Optional town hall 28.7",
+   "who": "Lena Fischer",
+   "when": "2026-03-10T16:30:00+01:00",
+   "snippet": "Optional",
+   "label": {
+    "u": 0,
+    "i": 1,
+    "r": 0.0,
+    "b": 0.0
+   }
+  },
+  {
+   "id": "m28-08",
+   "source": "tasks",
+   "title": "Rename old folders 28.8",
+   "who": "",
+   "when": null,
+   "snippet": "",
+   "label": {
+    "u": 1,
+    "i": 0,
+    "r": 0.0,
+    "b": 0.0
+   }
+  },
+  {
+   "id": "m28-09",
+   "source": "tasks",
+   "title": "Rename old folders 28.9",
+   "who": "",
+   "when": null,
+   "snippet": "",
+   "label": {
+    "u": 1,
+    "i": 0,
+    "r": 0.0,
+    "b": 0.0
+   }
+  },
+  {
+   "id": "m28-10",
+   "source": "gmail",
+   "title": "Weekly digest from the wiki 28.10",
+   "who": "Hana Kim",
+   "when": "2026-03-09T19:30:00+01:00",
+   "snippet": "Nothing needed",
+   "label": {
+    "u": 0,
+    "i": 0,
+    "r": 0.0,
+    "b": 0.0
+   }
+  },
+  {
+   "id": "m28-11",
+   "source": "gmail",
+   "title": "Parking lot repainting notice 28.11",
+   "who": "Tom Becker",
+   "when": "2026-03-09T19:30:00+01:00",
+   "snippet": "Nothing needed",
+   "label": {
+    "u": 0,
+    "i": 0,
+    "r": 0.0,
+    "b": 0.0
+   }
+  },
+  {
+   "id": "m28-12",
+   "source": "chat",
+   "title": "lol nice 28.12",
+   "who": "Hana Kim",
+   "when": "2026-03-09T22:30:00+01:00",
+   "snippet": "",
+   "label": {
+    "u": 0,
+    "i": 0,
+    "r": 0.1,
+    "b": 0.0
+   }
+  }
+ ],
+ "expected_top5": [
+  "m28-01",
+  "m28-02",
+  "m28-03",
+  "m28-04",
+  "m28-05"
+ ]
+}

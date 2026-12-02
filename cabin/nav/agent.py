@@ -28,13 +28,14 @@ class Nav:
     next_maneuver: str
     lanes: list
     arrival: str
+    road_name: str = ""
     active: bool = True
 
     def as_dict(self) -> dict:
         return {
             "active": self.active, "name": self.name, "address": self.address, "eta": self.eta,
             "duration": self.duration, "distance": self.distance, "next_maneuver": self.next_maneuver,
-            "lanes": self.lanes, "arrival": self.arrival,
+            "road_name": self.road_name, "lanes": self.lanes, "arrival": self.arrival,
         }
 
 
@@ -126,12 +127,15 @@ class NavAgent:
         nxt, left = _upcoming(route, along)
         lanes = lanes_at(nxt, left) if nxt is not None else []
         instruction = ""
-        if nxt is not None and nxt.maneuver is not None:
-            instruction = nxt.maneuver.instruction or nxt.banner or ""
+        road_name = ""
+        if nxt is not None:
+            road_name = str(getattr(nxt, "name", "") or "")
+            if nxt.maneuver is not None:
+                instruction = nxt.maneuver.instruction or nxt.banner or ""
         return Nav(
             name=getattr(dest, "name", ""), address=getattr(dest, "address", "") or "",
             eta=_eta(remaining_s), duration=_duration(remaining_s), distance=_distance(remaining_m, self.metric),
-            next_maneuver=instruction, lanes=lanes, arrival="")
+            next_maneuver=instruction, lanes=lanes, arrival="", road_name=road_name)
 
 
 def _point(lat, lon) -> GeoPoint:

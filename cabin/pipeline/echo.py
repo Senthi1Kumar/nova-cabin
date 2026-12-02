@@ -89,11 +89,14 @@ class EchoGate(FrameProcessor):
         step = FRAME_MS * 16
         for i in range(0, len(samples), step):
             self.energy.update(samples[i:i + step], self._playback_db)
-        if self._pending is not None and self.energy.in_speech and self._accepts():
+        if self._pending is not None and self._accepts() and self._clear_of_echo(sustained=True):
             held, self._pending = self._pending, None
             log.info("speech start released")
             await self.push_frame(held, FrameDirection.DOWNSTREAM)
         await self.push_frame(frame, FrameDirection.DOWNSTREAM)
+
+    def clear_pending(self) -> None:
+        self._pending = None
 
 
 __all__ = ["EchoGate"]

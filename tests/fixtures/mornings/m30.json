@@ -1,0 +1,181 @@
+{
+ "now": "2026-03-12T07:30:00+01:00",
+ "eta_min": 20,
+ "items": [
+  {
+   "id": "m30-01",
+   "source": "calendar",
+   "title": "Supplier call 30.1",
+   "who": "Priya Nair",
+   "when": "2026-03-12T08:11:00+01:00",
+   "snippet": "Agenda attached",
+   "label": {
+    "u": 3,
+    "i": 3,
+    "r": 0.1,
+    "b": 0.9
+   }
+  },
+  {
+   "id": "m30-02",
+   "source": "tasks",
+   "title": "Finish release notes 30.2",
+   "who": "",
+   "when": "2026-03-12T11:30:00+01:00",
+   "snippet": "Due today",
+   "label": {
+    "u": 2,
+    "i": 3,
+    "r": 0.0,
+    "b": 0.6
+   }
+  },
+  {
+   "id": "m30-03",
+   "source": "gmail",
+   "title": "Contract draft waiting on you 30.3",
+   "who": "Sofia Rossi",
+   "when": "2026-03-12T04:30:00+01:00",
+   "snippet": "Please confirm when you can",
+   "label": {
+    "u": 3,
+    "i": 3,
+    "r": 0.95,
+    "b": 0.5
+   }
+  },
+  {
+   "id": "m30-04",
+   "source": "chat",
+   "title": "are you still joining the 10am? 30.4",
+   "who": "Hana Kim",
+   "when": "2026-03-12T06:50:00+01:00",
+   "snippet": "Waiting on you",
+   "label": {
+    "u": 3,
+    "i": 2,
+    "r": 0.9,
+    "b": 0.7
+   }
+  },
+  {
+   "id": "m30-05",
+   "source": "gmail",
+   "title": "Quick question on the roadmap deck 30.5",
+   "who": "Lena Fischer",
+   "when": "2026-03-12T02:30:00+01:00",
+   "snippet": "Deadline is today",
+   "label": {
+    "u": 2,
+    "i": 3,
+    "r": 0.8,
+    "b": 0.4
+   }
+  },
+  {
+   "id": "m30-06",
+   "source": "calendar",
+   "title": "Team lunch 30.6",
+   "who": "Omar Haddad",
+   "when": "2026-03-12T14:30:00+01:00",
+   "snippet": "Optional",
+   "label": {
+    "u": 0,
+    "i": 1,
+    "r": 0.0,
+    "b": 0.0
+   }
+  },
+  {
+   "id": "m30-07",
+   "source": "calendar",
+   "title": "Social hour 30.7",
+   "who": "Arjun Mehta",
+   "when": "2026-03-12T14:30:00+01:00",
+   "snippet": "Optional",
+   "label": {
+    "u": 0,
+    "i": 1,
+    "r": 0.0,
+    "b": 0.0
+   }
+  },
+  {
+   "id": "m30-08",
+   "source": "tasks",
+   "title": "Tidy shared drive 30.8",
+   "who": "",
+   "when": null,
+   "snippet": "",
+   "label": {
+    "u": 1,
+    "i": 0,
+    "r": 0.0,
+    "b": 0.0
+   }
+  },
+  {
+   "id": "m30-09",
+   "source": "tasks",
+   "title": "Rename old folders 30.9",
+   "who": "",
+   "when": null,
+   "snippet": "",
+   "label": {
+    "u": 1,
+    "i": 0,
+    "r": 0.0,
+    "b": 0.0
+   }
+  },
+  {
+   "id": "m30-10",
+   "source": "gmail",
+   "title": "Reminder: badge photo day 30.10",
+   "who": "Ines Costa",
+   "when": "2026-03-11T19:30:00+01:00",
+   "snippet": "Nothing needed",
+   "label": {
+    "u": 0,
+    "i": 0,
+    "r": 0.0,
+    "b": 0.0
+   }
+  },
+  {
+   "id": "m30-11",
+   "source": "gmail",
+   "title": "Newsletter: office plants 30.11",
+   "who": "Marc Dubois",
+   "when": "2026-03-11T19:30:00+01:00",
+   "snippet": "Nothing needed",
+   "label": {
+    "u": 0,
+    "i": 0,
+    "r": 0.0,
+    "b": 0.0
+   }
+  },
+  {
+   "id": "m30-12",
+   "source": "chat",
+   "title": "lol nice 30.12",
+   "who": "Hana Kim",
+   "when": "2026-03-11T22:30:00+01:00",
+   "snippet": "",
+   "label": {
+    "u": 0,
+    "i": 0,
+    "r": 0.1,
+    "b": 0.0
+   }
+  }
+ ],
+ "expected_top5": [
+  "m30-01",
+  "m30-02",
+  "m30-03",
+  "m30-04",
+  "m30-05"
+ ]
+}

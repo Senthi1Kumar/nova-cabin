@@ -33,6 +33,7 @@ class ChargeResult:
     id: str = ""
     status: str = ""
     detail: str = ""
+    unknown: bool = False            # the card network never answered, so the charge may still have happened
 
 
 class StripeCapture(Protocol):
@@ -53,6 +54,15 @@ def check_stripe_key(key: str) -> str:
     return key
 
 
+def idempotency_key(metadata: dict) -> str | None:
+    """``<checkout id>:<attempt>``: a retry of the same attempt repeats the key, a new attempt gets a new one."""
+    checkout = str(metadata.get("checkout_id") or "")
+    if not checkout:
+        return None
+    attempt = metadata.get("attempt")
+    return f"{checkout}:{attempt}" if attempt else checkout
+
+
 class StripeTestCapture:
     """A PaymentIntent confirmed with one of Stripe's test payment methods, captured at once."""
 
@@ -67,7 +77,7 @@ class StripeTestCapture:
         params = {"amount": int(amount_minor), "currency": currency.lower(), "payment_method": method,
                   "confirm": True, "capture_method": "automatic", "metadata": {k: str(v) for k, v in metadata.items()},
                   "automatic_payment_methods": {"enabled": True, "allow_redirects": "never"}}
-        key = str(metadata.get("checkout_id") or "") or None
+        key = idempotency_key(metadata)
 
         def call():
             return self._stripe.PaymentIntent.create(api_key=self._key, idempotency_key=key, **params)
@@ -76,6 +86,9 @@ class StripeTestCapture:
             intent = await asyncio.to_thread(call)
         except Exception as e:                                       # noqa: BLE001
             code = str(getattr(e, "code", "") or "")
+            if not code and getattr(e, "http_status", None) is None:
+                log.warning("stripe charge outcome unknown: %s", type(e).__name__)
+                return ChargeResult(False, detail="The payment could not be completed", unknown=True)
             log.warning("stripe charge failed: %s%s", type(e).__name__, f" ({code})" if code else "")
             if code == "amount_too_small":
                 return ChargeResult(False, status=code, detail="The amount is below the minimum card payment")
@@ -97,11 +110,14 @@ class TwilioVerifyService:
         self._service = client.verify.v2.services(service_sid)
 
     async def start(self, phone: str) -> bool:
+        self.last_error = None
         try:
             await asyncio.to_thread(self._service.verifications.create, to=phone, channel="sms")
             return True
         except Exception as e:                                       # noqa: BLE001
-            log.warning("verify start failed: %s", type(e).__name__)
+            self.last_error = getattr(e, "code", None)
+            log.warning("verify start failed: %s code=%s status=%s (to •••• %s)", type(e).__name__,
+                        self.last_error, getattr(e, "status", None), phone[-4:])
             return False
 
     async def check(self, phone: str, code: str) -> str:
@@ -112,6 +128,29 @@ class TwilioVerifyService:
             log.info("verify check failed: %s", type(e).__name__)
             return LOCKED if number == 60202 else EXPIRED if number == 20404 else DENIED
         return APPROVED if getattr(res, "status", "") == "approved" else DENIED
+
+
+# Twilio error codes a driver can act on; anything else is reported with its number.
+SEND_ERRORS = {
+    21608: "This Twilio trial can only text numbers verified in the Twilio console. Verify this number there first.",
+    21211: "Twilio says this isn't a valid phone number. Check the country code and digits.",
+    60200: "Twilio says this isn't a valid phone number. Check the country code and digits.",
+    60203: "Too many codes were sent to this number. Wait ten minutes and try again.",
+    60205: "This number can't receive text messages. Use a mobile number.",
+    60410: "Twilio blocked texts to this number's country. Allow it under Verify geo permissions.",
+    60605: "Twilio blocked texts to this number's country. Allow it under Verify geo permissions.",
+    21408: "Twilio blocked texts to this number's country. Allow it under Verify geo permissions.",
+    20003: "The Twilio keys were refused. Check them in the vault.",
+}
+
+
+class CodeNotSent(RuntimeError):
+    """The code could not be sent; ``str(e)`` is a sentence the driver can act on."""
+
+
+def send_error_text(code) -> str:
+    return SEND_ERRORS.get(code) or (f"The code couldn't be sent (Twilio error {code})." if code
+                                     else "The code couldn't be sent. Check the connection and try again.")
 
 
 @dataclass
@@ -138,7 +177,7 @@ class VerifyOtpService:
 
     async def issue(self, phone: str, purpose: str) -> _Challenge:
         if not await self._verify.start(phone):
-            raise RuntimeError("the code could not be sent")
+            raise CodeNotSent(send_error_text(getattr(self._verify, "last_error", None)))
         self._n += 1
         ch = _Challenge(f"verify-{self._n}", self._max)
         self._phone[ch.challenge_id], self._left[ch.challenge_id] = phone, ch
@@ -176,12 +215,14 @@ def build_stripe(cfg) -> StripeCapture | None:
     return None
 
 
-def build_verify(cfg) -> TwilioVerify | None:
-    """The Twilio Verify adapter, or None when the SDK, the keys or the driver's phone number are missing."""
+def build_verify(cfg, *, need_phone: bool = True) -> TwilioVerify | None:
+    """The Twilio Verify adapter, or None when the SDK, the keys or the driver's phone number are missing.
+
+    ``need_phone`` False builds it without a stored number, for sending a code to a number being added."""
     sid, token = cfg.get("TWILIO_ACCOUNT_SID"), cfg.get("TWILIO_AUTH_TOKEN")
     key, secret = cfg.get("TWILIO_API_KEY_SID"), cfg.get("TWILIO_API_KEY_SECRET")
     service, phone = cfg.get("TWILIO_VERIFY_SERVICE_SID"), cfg.get("DRIVER_PHONE")
-    if not (sid and (token or (key and secret)) and service and phone):
+    if not (sid and (token or (key and secret)) and service and (phone or not need_phone)):
         return None
     try:
         return TwilioVerifyService(sid, token, service, api_key=key, api_secret=secret)
@@ -192,6 +233,26 @@ def build_verify(cfg) -> TwilioVerify | None:
     return None
 
 
+def rewire_verify(engine) -> bool:
+    """Build the code adapter after the first driver number is stored, and hand it to the running payment.
+
+    Does nothing when the flows layer is off or already has one. Returns True when a new adapter was installed."""
+    rt = getattr(engine, "flows", None)
+    pay = getattr(engine, "payment", None)
+    if rt is None or pay is None or getattr(rt, "verify", None) is not None:
+        return False
+    verify = build_verify(engine.cfg)
+    if verify is None:
+        return False
+    rt.verify = verify
+    pay.use_otp(VerifyOtpService(verify, max_attempts=3))
+    phone = engine.cfg.get("DRIVER_PHONE")
+    if phone:
+        pay.phone = phone
+    pay.sms_code = True
+    return True
+
+
 __all__ = ["APPROVED", "DENIED", "EXPIRED", "LOCKED", "ChargeResult", "LiveKeyRefused", "StripeCapture",
            "StripeTestCapture", "TwilioVerify", "TwilioVerifyService", "VerifyOtpService", "build_stripe",
-           "build_verify", "check_stripe_key"]
+           "build_verify", "check_stripe_key", "rewire_verify"]

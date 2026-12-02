@@ -1,0 +1,220 @@
+{
+ "plan": {
+  "purpose": "competitor_scan",
+  "audience_note": "A home baker in Coimbatore wanting to know who else sells cakes locally.",
+  "subtopics": [
+   {
+    "title": "Local home bakeries",
+    "queries": [
+     "Local home bakeries Coimbatore"
+    ]
+   },
+   {
+    "title": "Pricing",
+    "queries": [
+     "Pricing Coimbatore"
+    ]
+   },
+   {
+    "title": "Delivery and platforms",
+    "queries": [
+     "Delivery and platforms Coimbatore"
+    ]
+   },
+   {
+    "title": "Licensing requirements",
+    "queries": [
+     "Licensing requirements Coimbatore"
+    ]
+   }
+  ]
+ },
+ "search": {
+  "Local home bakeries Coimbatore": [
+   {
+    "url": "https://www.justdial.com/Coimbatore/Bakeries",
+    "title": "Justdial",
+    "snippet": "Several home bakers in Coimbatore sell custom cakes through Instagram.",
+    "date": ""
+   },
+   {
+    "url": "https://www.instagram.com/explore/tags/coimbatorebakers",
+    "title": "Instagram",
+    "snippet": "Several home bakers in Coimbatore sell custom cakes through Instagram.",
+    "date": ""
+   }
+  ],
+  "Pricing Coimbatore": [
+   {
+    "url": "https://www.zomato.com/coimbatore/bakeries",
+    "title": "Zomato",
+    "snippet": "Custom cakes in Coimbatore usually cost 600 to 900 rupees per kilogram.",
+    "date": ""
+   },
+   {
+    "url": "https://www.swiggy.com/city/coimbatore",
+    "title": "Swiggy",
+    "snippet": "Custom cakes in Coimbatore usually cost 600 to 900 rupees per kilogram.",
+    "date": ""
+   }
+  ],
+  "Delivery and platforms Coimbatore": [
+   {
+    "url": "https://www.thehindu.com/coimbatore-bakers",
+    "title": "The Hindu",
+    "snippet": "Most local bakers rely on WhatsApp orders and Swiggy Genie for delivery.",
+    "date": ""
+   }
+  ],
+  "Licensing requirements Coimbatore": [
+   {
+    "url": "https://foscos.fssai.gov.in/",
+    "title": "FSSAI",
+    "snippet": "Home food businesses need an FSSAI registration.",
+    "date": ""
+   },
+   {
+    "url": "https://www.indiafilings.com/fssai",
+    "title": "IndiaFilings",
+    "snippet": "Home food businesses need an FSSAI registration.",
+    "date": ""
+   }
+  ],
+  "*": []
+ },
+ "findings": {
+  "Local home bakeries": [
+   {
+    "text": "Several home bakers in Coimbatore sell custom cakes through Instagram.",
+    "status": "confirmed",
+    "sources": [
+     {
+      "url": "https://www.justdial.com/Coimbatore/Bakeries",
+      "title": "Justdial"
+     },
+     {
+      "url": "https://www.instagram.com/explore/tags/coimbatorebakers",
+      "title": "Instagram"
+     }
+    ]
+   }
+  ],
+  "Pricing": [
+   {
+    "text": "Custom cakes in Coimbatore usually cost 600 to 900 rupees per kilogram.",
+    "status": "confirmed",
+    "sources": [
+     {
+      "url": "https://www.zomato.com/coimbatore/bakeries",
+      "title": "Zomato"
+     },
+     {
+      "url": "https://www.swiggy.com/city/coimbatore",
+      "title": "Swiggy"
+     }
+    ]
+   }
+  ],
+  "Delivery and platforms": [
+   {
+    "text": "Most local bakers rely on WhatsApp orders and Swiggy Genie for delivery.",
+    "status": "single_source",
+    "sources": [
+     {
+      "url": "https://www.thehindu.com/coimbatore-bakers",
+      "title": "The Hindu"
+     }
+    ]
+   }
+  ],
+  "Licensing requirements": [
+   {
+    "text": "Home food businesses need an FSSAI registration.",
+    "status": "confirmed",
+    "sources": [
+     {
+      "url": "https://foscos.fssai.gov.in/",
+      "title": "FSSAI",
+      "primary": true
+     },
+     {
+      "url": "https://www.indiafilings.com/fssai",
+      "title": "IndiaFilings"
+     }
+    ]
+   }
+  ]
+ },
+ "brief": {
+  "title": "Coimbatore home bakery landscape",
+  "overview": "Many home bakers in Coimbatore sell cakes through Instagram and WhatsApp at about 600 to 900 rupees a kilo. You need an FSSAI registration to sell legally.",
+  "sections": [
+   {
+    "heading": "Local home bakeries",
+    "bullets": [
+     "Several home bakers in Coimbatore sell custom cakes through Instagram."
+    ],
+    "confidence": "medium"
+   },
+   {
+    "heading": "Pricing",
+    "bullets": [
+     "Custom cakes in Coimbatore usually cost 600 to 900 rupees per kilogram."
+    ],
+    "confidence": "medium"
+   },
+   {
+    "heading": "Delivery and platforms",
+    "bullets": [
+     "Most local bakers rely on WhatsApp orders and Swiggy Genie for delivery."
+    ],
+    "confidence": "medium"
+   },
+   {
+    "heading": "Licensing requirements",
+    "bullets": [
+     "Home food businesses need an FSSAI registration."
+    ],
+    "confidence": "medium"
+   }
+  ],
+  "talking_points": [
+   "Open with the most recent development."
+  ],
+  "questions_to_ask": [
+   "What is the next milestone?"
+  ],
+  "sources": [
+   {
+    "url": "https://www.justdial.com/Coimbatore/Bakeries",
+    "title": "Justdial"
+   },
+   {
+    "url": "https://www.instagram.com/explore/tags/coimbatorebakers",
+    "title": "Instagram"
+   },
+   {
+    "url": "https://www.zomato.com/coimbatore/bakeries",
+    "title": "Zomato"
+   },
+   {
+    "url": "https://www.swiggy.com/city/coimbatore",
+    "title": "Swiggy"
+   },
+   {
+    "url": "https://www.thehindu.com/coimbatore-bakers",
+    "title": "The Hindu"
+   },
+   {
+    "url": "https://foscos.fssai.gov.in/",
+    "title": "FSSAI",
+    "primary": true
+   },
+   {
+    "url": "https://www.indiafilings.com/fssai",
+    "title": "IndiaFilings"
+   }
+  ],
+  "not_covered": []
+ }
+}

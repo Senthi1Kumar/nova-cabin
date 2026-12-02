@@ -16,17 +16,43 @@ from pathlib import Path
 
 import numpy as np
 
+from cabin.config import models_dir
+
 log = logging.getLogger("turn")
 
 MIN_SILENCE_MS = 240
 FRAME_MS = 20
 
 
+def _resolve(env_name: str, filename: str, default) -> Path:
+    env = os.environ.get(env_name)
+    if env:
+        return Path(os.path.expanduser(env))
+    local = models_dir() / filename
+    if local.is_file():
+        return local
+    fallback = Path(default)
+    if fallback.is_file():
+        return fallback
+    if filename == "smart-turn-v3.2-cpu.onnx":
+        try:
+            import importlib.util
+
+            spec = importlib.util.find_spec("pipecat")
+            if spec and spec.origin:
+                bundled = Path(spec.origin).parent / "audio" / "turn" / "smart_turn" / "data" / filename
+                if bundled.is_file():
+                    return bundled
+        except Exception:                               # noqa: BLE001
+            pass
+    return fallback
+
+
 def _paths() -> tuple[Path, Path]:
     from driveos.voice.silero_vad import DEFAULT_ONNX as silero
     from driveos.voice.smart_turn import DEFAULT_ONNX as smart
-    return (Path(os.path.expanduser(os.environ.get("SILERO_MODEL") or silero)),
-            Path(os.path.expanduser(os.environ.get("SMART_TURN_MODEL") or smart)))
+    return (_resolve("SILERO_MODEL", "silero_vad.onnx", silero),
+            _resolve("SMART_TURN_MODEL", "smart-turn-v3.2-cpu.onnx", smart))
 
 
 def models_present() -> bool:

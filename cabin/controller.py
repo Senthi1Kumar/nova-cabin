@@ -30,6 +30,7 @@ class AssistantController(QObject):
     visemeChanged = Signal()
     navChanged = Signal()
     driverChanged = Signal()
+    briefChanged = Signal()
     mapLiveChanged = Signal()
     mapOpenChanged = Signal()
     vehicleChanged = Signal()
@@ -39,6 +40,13 @@ class AssistantController(QObject):
     keyboardChanged = Signal()
     tourChanged = Signal()
     noticeChanged = Signal()
+    homeChanged = Signal()
+    dayBriefChanged = Signal()
+    presenceChanged = Signal()
+    agentRunChanged = Signal()
+    approvalChanged = Signal()
+    vehiclePanelChanged = Signal()
+    isDrivingChanged = Signal()
     toast = Signal(str)
     actionPressed = Signal(str)          # visual press feedback (autopilot)
 
@@ -65,7 +73,9 @@ class AssistantController(QObject):
         self._map_live = False
         self._map_open = False
         self._held_map = ""
-        self._driver: dict = {"open": False, "tab": "voice", "state": {}}
+        self._driver: dict = {"open": False, "tab": "profile", "state": {}}
+        self._brief: dict = {}
+        self._brief_open = False
         self._vehicle: dict = {"cabin_temp_f": 72, "battery_pct": 82, "range_mi": 254, "seat_heat": 0}
         self._providers: dict = {}
         self._outside = ""
@@ -73,6 +83,13 @@ class AssistantController(QObject):
         self._keyboard = False
         self._tour: dict = {}
         self._notice: dict = {}
+        self._home: dict = {}
+        self._day_brief: dict = {}
+        self._presence: dict = {}
+        self._agent_run: dict = {}
+        self._approval: dict = {}
+        self._vehicle_panel: dict = {}
+        self._is_driving: bool = False
         self.lips = None                       # LipSyncDriver, attached by main
 
     # ── helpers ────────────────────────────────────────────────────
@@ -98,15 +115,39 @@ class AssistantController(QObject):
         elif key == "card":
             self.card = value or {}
         elif key == "nav":
-            self._set("_nav", value or {}, self.navChanged)
+            if isinstance(value, dict) and value.get("_patch") and isinstance(self._nav, dict):
+                merged = {**self._nav, **{k: v for k, v in value.items() if k != "_patch"}}
+                self._set("_nav", merged, self.navChanged)
+            else:
+                self._set("_nav", value or {}, self.navChanged)
         elif key == "map_live":
             self._set("_map_live", bool(value), self.mapLiveChanged)
         elif key == "map_open":
             self._set("_map_open", bool(value), self.mapOpenChanged)
         elif key == "driver":
             self._set("_driver", dict(value or {}), self.driverChanged)
+        elif key == "brief":
+            data = dict(value or {})
+            if data and (data != self._brief or not self._brief_open):
+                self._brief = data
+                self._brief_open = True
+                self.briefChanged.emit()
+        elif key == "brief_state":
+            data = dict(value or {})
+            if self._brief and data.get("job_id") == self._brief.get("job_id"):
+                merged = {**self._brief, "workspace": data.get("workspace") or {}}
+                self._set("_brief", merged, self.briefChanged)
         elif key == "vehicle":
-            self._set("_vehicle", value, self.vehicleChanged)
+            v = dict(value or {})
+            self._set("_vehicle", v, self.vehicleChanged)
+            driving = float(v.get("speed_mps") or 0.0) > 0.56
+            self._set("_is_driving", driving, self.isDrivingChanged)
+        elif key == "agent_run":
+            self._set("_agent_run", dict(value or {}), self.agentRunChanged)
+        elif key == "approval":
+            self._set("_approval", dict(value or {}), self.approvalChanged)
+        elif key == "vehicle_panel":
+            self._set("_vehicle_panel", dict(value or {}), self.vehiclePanelChanged)
         elif key == "gps":
             self._set("_gps", {"fix_state": value.get("fix_state", ""), "enabled": bool(value.get("enabled", True))},
                       self.gpsChanged)
@@ -121,6 +162,12 @@ class AssistantController(QObject):
             self._set("_outside", value, self.outsideChanged)
         elif key == "notice":
             self._set("_notice", dict(value or {}), self.noticeChanged)
+        elif key == "home":
+            self._set("_home", dict(value or {}), self.homeChanged)
+        elif key == "day_brief":
+            self._set("_day_brief", dict(value or {}), self.dayBriefChanged)
+        elif key == "presence":
+            self._set("_presence", dict(value or {}), self.presenceChanged)
         elif key == "toast":
             self.toast.emit(str(value))
         elif key == "keyboard":
@@ -182,6 +229,12 @@ class AssistantController(QObject):
     def _g_driver_open(self): return bool(self._driver.get("open"))
     driverOpen = Property(bool, _g_driver_open, notify=driverChanged)
 
+    def _g_brief(self): return self._brief
+    brief = Property("QVariantMap", _g_brief, notify=briefChanged)
+
+    def _g_brief_open(self): return self._brief_open
+    briefOpen = Property(bool, _g_brief_open, notify=briefChanged)
+
     def _g_vehicle(self): return self._vehicle
     vehicle = Property("QVariantMap", _g_vehicle, notify=vehicleChanged)
 
@@ -202,6 +255,27 @@ class AssistantController(QObject):
 
     def _g_notice(self): return self._notice
     notice = Property("QVariantMap", _g_notice, notify=noticeChanged)
+
+    def _g_home(self): return self._home
+    home = Property("QVariantMap", _g_home, notify=homeChanged)
+
+    def _g_day_brief(self): return self._day_brief
+    dayBrief = Property("QVariantMap", _g_day_brief, notify=dayBriefChanged)
+
+    def _g_presence(self): return self._presence
+    presence = Property("QVariantMap", _g_presence, notify=presenceChanged)
+
+    def _g_agent_run(self): return self._agent_run
+    agentRun = Property("QVariantMap", _g_agent_run, notify=agentRunChanged)
+
+    def _g_approval(self): return self._approval
+    approval = Property("QVariantMap", _g_approval, notify=approvalChanged)
+
+    def _g_vehicle_panel(self): return self._vehicle_panel
+    vehiclePanel = Property("QVariantMap", _g_vehicle_panel, notify=vehiclePanelChanged)
+
+    def _g_is_driving(self): return self._is_driving
+    isDriving = Property(bool, _g_is_driving, notify=isDrivingChanged)
 
     def _g_notice_code(self): return str(self._notice.get("code") or "")
     noticeCode = Property(str, _g_notice_code, notify=noticeChanged)
@@ -249,9 +323,29 @@ class AssistantController(QObject):
         for a in self._card.get("actions", []):
             if a.get("key") == key:
                 payload = a.get("payload") or {}
-        if key == "share":
-            QGuiApplication.clipboard().setText(payload.get("text", ""))
+        if key == "share" or key == "send_to_phone":
+            if key == "send_to_phone":
+                if self._brief_open and self._brief:
+                    title = str(self._brief.get("title") or "")
+                    spoken = str(self._brief.get("spoken") or self._brief.get("overview") or "")
+                else:
+                    title = str(payload.get("title") or self._card.get("title") or "")
+                    spoken = str(payload.get("spoken") or self._brief.get("spoken") or self._brief.get("overview") or "")
+                text = f"{title}\n{spoken}".strip()
+            else:
+                text = payload.get("text", "")
+            QGuiApplication.clipboard().setText(text)
             self.toast.emit("Copied — paste to share")
+        elif key == "brief_close":
+            self.closeBrief()
+        elif key == "follow_up":
+            self.closeBrief()
+            self.actionTriggered.emit(key, payload)
+        elif key in ("brief_save_drive", "brief_email_me", "brief_open_drive"):
+            job_id = str(payload.get("job_id") or self._brief.get("job_id") or "")
+            if key != "brief_open_drive":
+                self.closeBrief()                 # the confirm card has to be reachable
+            self.actionTriggered.emit(key, {"job_id": job_id})
         elif key == "open":
             if self._providers.get("sim"):
                 self.toast.emit(f"Would open {payload.get('url', '')} on your phone")
@@ -285,6 +379,12 @@ class AssistantController(QObject):
         self.locationMapRequested.emit(False)
 
     @Slot()
+    def closeBrief(self) -> None:
+        if self._brief_open:
+            self._brief_open = False
+            self.briefChanged.emit()
+
+    @Slot()
     def closeNav(self) -> None:
         self._set("_nav", {}, self.navChanged)
         self.actionTriggered.emit("nav_end", {})
@@ -297,3 +397,20 @@ class AssistantController(QObject):
     @Slot()
     def cycleSeatHeat(self) -> None:
         self.seatHeatCycled.emit()
+
+    @Slot(str, str)
+    def respondApproval(self, approval_id: str, decision: str) -> None:
+        self._set("_approval", {"open": False}, self.approvalChanged)
+        self.actionTriggered.emit("approval_respond", {"id": approval_id, "decision": decision})
+
+    @Slot()
+    def cancelDeepRun(self) -> None:
+        self.actionTriggered.emit("deep_cancel", {"job_id": str(self._agent_run.get("job_id") or "")})
+
+    @Slot()
+    def toggleVehiclePanel(self) -> None:
+        self.actionTriggered.emit("vss_panel_toggle", {})
+
+    @Slot(str, "QVariantMap")
+    def vssAction(self, action: str, payload: dict) -> None:
+        self.actionTriggered.emit("vss_action", {"action": action, **dict(payload or {})})

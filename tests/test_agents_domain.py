@@ -361,3 +361,198 @@ def test_deep_research_times_out_to_a_plain_search_and_says_so(monkeypatch):
     monkeypatch.setattr(research.ResearchAgent, "_one", slow)
     out, summary = asyncio.run(agent.execute(AgentRequest("deep research on EVs", {"deep": True})))
     assert out["degraded"] is True and summary.startswith(research.QUICK_NOTE)
+
+
+# ── LangChain pipeline wiring ─────────────────────────────────
+_BRIEF = {"title": "EV charging", "overview": "Charging is faster.", "sections": [], "talking_points": [],
+          "questions_to_ask": [], "sources": [], "not_covered": []}
+
+
+def _fake_pipeline(monkeypatch, behaviour):
+    from cabin.agents import lc
+    from cabin.agents.lc import pipeline as pl
+    monkeypatch.setattr(lc, "available", lambda: True)
+    calls = []
+
+    class Fake:
+        def __init__(self, engine, **_kw):
+            calls.append("init")
+
+        async def run(self, request, deadline=None):
+            calls.append("run")
+            return await behaviour(request)
+    monkeypatch.setattr(pl, "ResearchPipeline", Fake)
+    return calls
+
+
+def _legacy_stub(monkeypatch):
+    from cabin.agents import research
+
+    async def deep(self, query, request):
+        return {"searches": [], "searches_run": 1}, "legacy summary"
+    monkeypatch.setattr(research.ResearchAgent, "_deep", deep)
+
+
+def test_langchain_flag_routes_deep_to_pipeline(monkeypatch):
+    async def ok(request):
+        return {"brief": _BRIEF, "searches_run": 2, "cost_usd": 0.0, "degraded": False}, "Charging is faster."
+    calls = _fake_pipeline(monkeypatch, ok)
+    _legacy_stub(monkeypatch)
+    eng = _Engine(RESEARCH_PIPELINE="langchain")
+    out, summary = run(ResearchAgent(eng).execute(AgentRequest("deep research on EVs", {"deep": True})))
+    assert calls == ["init", "run"] and out["brief"]["title"] == "EV charging" and summary == "Charging is faster."
+
+
+def test_pipeline_failure_falls_back_to_legacy_deep(monkeypatch):
+    from cabin.agents.lc.pipeline import PipelineUnavailable
+
+    for exc in (PipelineUnavailable("no key"), RuntimeError("boom")):
+        async def bad(request, exc=exc):
+            raise exc
+        _fake_pipeline(monkeypatch, bad)
+        _legacy_stub(monkeypatch)
+        eng = _Engine(RESEARCH_PIPELINE="langchain")
+        out, summary = run(ResearchAgent(eng).execute(AgentRequest("deep research on EVs", {"deep": True})))
+        assert summary == "legacy summary" and "brief" not in out
+
+
+def test_flag_off_keeps_legacy(monkeypatch):
+    async def never(request):
+        raise AssertionError("pipeline must not run")
+    calls = _fake_pipeline(monkeypatch, never)
+    _legacy_stub(monkeypatch)
+    for raw in ({}, {"RESEARCH_PIPELINE": "legacy"}):
+        _out, summary = run(ResearchAgent(_Engine(**raw)).execute(AgentRequest("deep research on EVs", {"deep": True})))
+        assert summary == "legacy summary"
+    assert calls == []
+
+
+def test_pipeline_cancellation_is_not_swallowed(monkeypatch):
+    async def cancelled(request):
+        raise asyncio.CancelledError
+    _fake_pipeline(monkeypatch, cancelled)
+    _legacy_stub(monkeypatch)
+    eng = _Engine(RESEARCH_PIPELINE="langchain")
+    import pytest
+    with pytest.raises(asyncio.CancelledError):
+        run(ResearchAgent(eng).execute(AgentRequest("deep research on EVs", {"deep": True})))
+
+
+def test_job_budget_only_for_langchain_research():
+    eng = _Engine(RESEARCH_PIPELINE="langchain", RESEARCH_JOB_TIMEOUT_S="600")
+    assert ResearchAgent(eng).job_budget_s(eng.cfg) == 600
+    off = _Engine(RESEARCH_JOB_TIMEOUT_S="600")
+    assert ResearchAgent(off).job_budget_s(off.cfg) is None
+    assert NavigationAgent(eng).job_budget_s(eng.cfg) is None
+
+
+def test_legacy_fallback_still_fits_after_a_slow_pipeline(monkeypatch):
+    import time
+
+    from cabin.agents import research
+
+    async def slow(request):
+        await asyncio.sleep(10)
+    _fake_pipeline(monkeypatch, slow)
+    _legacy_stub(monkeypatch)
+    monkeypatch.setattr(research, "DEEP_TIMEOUT_S", 0.3)
+    monkeypatch.setattr(research, "QUICK_BUDGET_S", 0.3)
+    monkeypatch.setattr(research, "PIPELINE_RESERVE_MARGIN_S", 0.0)
+    eng = _Engine(RESEARCH_PIPELINE="langchain")
+
+    async def progress(_t):
+        return None
+    req = AgentRequest("deep research on EVs", {"deep": True}, progress=progress, budget_s=1.5)
+    t0 = time.monotonic()
+    res = run(ResearchAgent(eng).run(req, timeout_s=1.5))
+    assert res.ok and res.summary == "legacy summary" and time.monotonic() - t0 < 1.5
+
+
+def test_first_pipeline_import_does_not_block_the_loop(monkeypatch):
+    import importlib
+    import time
+
+    from cabin.agents import lc
+    monkeypatch.setattr(lc, "available", lambda: True)
+    real = importlib.import_module
+
+    def slow(name, *a, **k):
+        if name == "cabin.agents.lc.pipeline":
+            time.sleep(0.4)
+        return real(name, *a, **k)
+    monkeypatch.setattr(importlib, "import_module", slow)
+
+    async def go():
+        ticks = 0
+        stop = False
+
+        async def ticker():
+            nonlocal ticks
+            while not stop:
+                await asyncio.sleep(0.01)
+                ticks += 1
+        t = asyncio.create_task(ticker())
+        agent = ResearchAgent(_Engine(RESEARCH_PIPELINE="langchain"))
+        mod = await agent._pipeline_module()
+        stop = True
+        await t
+        return mod, ticks
+    mod, ticks = run(go())
+    assert mod.__name__ == "cabin.agents.lc.pipeline" and ticks >= 10
+
+
+def test_pipeline_gets_a_deadline_and_short_slice_warns(monkeypatch, caplog):
+    got = {}
+
+    async def ok(request):
+        return {"brief": _BRIEF, "searches_run": 1, "cost_usd": 0.0, "degraded": False}, "x"
+    _fake_pipeline(monkeypatch, ok)
+    from cabin.agents.lc import pipeline as pl
+    orig = pl.ResearchPipeline.run
+
+    async def run_(self, request, deadline=None):
+        got["deadline"] = deadline
+        return await orig(self, request)
+    monkeypatch.setattr(pl.ResearchPipeline, "run", run_)
+
+    async def progress(_t):
+        return None
+    eng = _Engine(RESEARCH_PIPELINE="langchain")
+    req = AgentRequest("deep research on EVs", {"deep": True}, progress=progress, budget_s=40.0)
+    import logging
+    with caplog.at_level(logging.WARNING, logger="agents.research"):
+        run(ResearchAgent(eng).execute(req))
+    assert got["deadline"] is not None
+    assert any("slice" in r.getMessage() for r in caplog.records)
+
+
+def test_install_warms_pipeline_when_langchain(monkeypatch):
+    from cabin.agents import plugin, research
+    seen = []
+
+    async def warm(self):
+        seen.append(1)
+    monkeypatch.setattr(research.ResearchAgent, "warm", warm)
+
+    async def go():
+        eng = _Engine(RESEARCH_PIPELINE="langchain")
+        plugin.install(eng)
+        await asyncio.sleep(0.05)
+    run(go())
+    assert seen == [1]
+
+
+def test_research_description_tells_brain_about_follow_up_of():
+    assert "follow_up_of" in ResearchAgent.description
+
+
+def test_follow_up_of_routes_short_request_to_pipeline(monkeypatch):
+    async def ok(request):
+        return {"brief": _BRIEF, "searches_run": 0, "cost_usd": 0.0, "degraded": False}, "More on subsidies."
+    calls = _fake_pipeline(monkeypatch, ok)
+    _legacy_stub(monkeypatch)
+    agent = ResearchAgent(_Engine(RESEARCH_PIPELINE="langchain"))
+    req = AgentRequest("tell me more about the subsidies", {"follow_up_of": "abc123"})
+    assert agent.wants_job(req)
+    _out, summary = run(agent.execute(req))
+    assert calls == ["init", "run"] and summary == "More on subsidies."

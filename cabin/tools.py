@@ -328,7 +328,8 @@ class Toolbox:
                             {"key": "share", "text": "Send to Phone", "icon": "share",
                              "payload": {"text": f"{top['title']} — {top['url']}"}}]}
         llm = {"answer": r.get("answer", "")[:800],
-               "results": [{"title": x["title"], "source": x["source"], "snippet": x["snippet"][:300]}
+               "results": [{"title": x["title"], "source": x["source"],
+                            "url": x.get("url", ""), "snippet": x["snippet"][:300]}
                            for x in r["results"][:5]]}
         return llm, card, None
 

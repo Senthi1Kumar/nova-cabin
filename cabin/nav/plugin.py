@@ -5,6 +5,8 @@ import asyncio
 import logging
 from types import SimpleNamespace
 
+from ..services.maps import is_valid_mapbox_token
+from .controller_plane import NavControllerPlane
 from .gps import GpsFeed
 from .live_map import LiveMap
 
@@ -13,11 +15,16 @@ log = logging.getLogger("nav.plugin")
 
 def install(engine) -> None:
     spec = engine.cfg.get("GPS_SOURCE", "")
-    if engine.sim and not spec:
+    if getattr(engine, "explicit_sim", engine.sim) and not spec:
         spec = "sim"
     agent = _agent(engine)
     live = LiveMap(engine)
     engine.live_map = live
+    ctrl = NavControllerPlane(engine)
+    engine.nav_controller = ctrl
+    if getattr(engine, "mapbox", None) is None:
+        engine.mapbox = ctrl
+    ctrl.install_tools()
     original = engine.emit
     cue = _CueState()
     ticks = _TickRunner(agent)
@@ -28,6 +35,9 @@ def install(engine) -> None:
             cue.observe(value)
         if key == "gps":
             live.on_gps(value)
+            orch = getattr(engine, "orchestrator", None)
+            if orch is not None and isinstance(value, dict):
+                orch.events.publish_gps(value)
         elif key == "nav":
             live.on_nav(value)
         elif key == "card":
@@ -55,6 +65,30 @@ def install(engine) -> None:
 
     if handlers is not None:
         handlers["gps_toggle"] = gps_toggle
+
+        async def nav_camera_mode(payload):
+            mode = str((payload or {}).get("mode") or "follow_3d")
+            await ctrl.set_camera_mode(mode)
+
+        async def nav_zoom(payload):
+            delta = float((payload or {}).get("delta") or 0.0)
+            live.zoom_by(delta)
+
+        async def nav_compass_north(_payload):
+            live.calibrate_north()
+
+        async def nav_overview(payload):
+            if live._camera_mode == "overview":
+                live.set_camera_mode("follow_3d")
+                live._emit_nav_patch(camera_mode="follow_3d")
+            else:
+                hold_s = float((payload or {}).get("hold_s") or 5.0)
+                live.trigger_overview(hold_s=hold_s)
+
+        handlers["nav_camera_mode"] = nav_camera_mode
+        handlers["nav_zoom"] = nav_zoom
+        handlers["nav_compass_north"] = nav_compass_north
+        handlers["nav_overview"] = nav_overview
     engine.nav = SimpleNamespace(gps=feed, agent=agent)
     tools = getattr(engine, "tools", None)
     if tools is not None:
@@ -172,7 +206,7 @@ def _agent(engine):
     if cfg is None or not cfg.flag("NAV_GUIDANCE", True):
         return None
     token = cfg.get("MAPBOX_ACCESS_TOKEN")
-    if not token:
+    if not is_valid_mapbox_token(token):
         return None
     try:
         from driveos.config import MapboxConfig
@@ -184,6 +218,7 @@ def _agent(engine):
     except (ImportError, OSError, ValueError, TypeError):
         log.warning("navigation agent unavailable")
         return None
+    engine.mapbox = client
     return NavAgent(engine, client)
 
 

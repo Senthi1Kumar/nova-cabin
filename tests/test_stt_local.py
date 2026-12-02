@@ -100,3 +100,11 @@ def test_silero_ends_short_utterance_before_fixed_silence():
     speech_end = (6400 + len(speech)) / MIC_SR
     assert "start" in events and "end" in events
     assert events["end"] - speech_end < 0.6
+
+
+def test_nemotron_only_never_loads_parakeet(monkeypatch):
+    import cabin.providers.stt_parakeet as sp
+    from cabin.config import Settings
+    from cabin.stt import make_stt
+    monkeypatch.setattr(sp, "load", lambda *a, **k: (_ for _ in ()).throw(AssertionError("parakeet loaded")))
+    assert make_stt(Settings(raw={"STT_PROVIDER": "nemotron"}), None) is None

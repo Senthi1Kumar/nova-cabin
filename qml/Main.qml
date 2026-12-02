@@ -70,10 +70,16 @@ Window {
             tour: assistant.tour
             notice: assistant.notice
             noticeCode: assistant.noticeCode
+            presence: assistant.presence
         }
 
         Loader { id: driverSheet; active: assistant.driverOpen; source: "components/DriverSheet.qml"; anchors.fill: parent; anchors.topMargin: Theme.statusH + 12; anchors.leftMargin: 24; anchors.rightMargin: 24; anchors.bottomMargin: 24; z: 40 }
         Binding { target: driverSheet.item; property: "driver"; value: assistant.driver; when: driverSheet.status === Loader.Ready }
+        Loader { id: briefSheet; active: assistant.briefOpen; source: "components/BriefSheet.qml"; anchors.fill: parent; anchors.topMargin: Theme.statusH + 12; anchors.leftMargin: 24; anchors.rightMargin: 24; anchors.bottomMargin: 24; z: 45 }
+        Binding { target: briefSheet.item; property: "brief"; value: assistant.brief; when: briefSheet.status === Loader.Ready }
+        Loader { id: agentRunStrip; active: Boolean(assistant.agentRun && assistant.agentRun.active); source: "components/AgentRunCard.qml"; x: 822; y: Theme.statusH + 10; width: 1060; z: 38 }
+        Loader { id: vehiclePanel; active: Boolean(assistant.vehiclePanel && assistant.vehiclePanel.open); source: "components/VehicleControlCard.qml"; anchors.fill: parent; anchors.topMargin: Theme.statusH + 18; anchors.leftMargin: 48; anchors.rightMargin: 48; anchors.bottomMargin: Theme.dockH + 24; z: 42 }
+        Loader { id: approvalOverlay; active: Boolean(assistant.approval && assistant.approval.open); source: "components/ApprovalOverlay.qml"; anchors.fill: parent; z: 48 }
 
         // ── right column: conversation or navigation ───────────
         readonly property bool navigating: assistant.mapOpen || (assistant.nav && assistant.nav.map !== undefined)
@@ -81,6 +87,7 @@ Window {
         Item {
             id: convo
             x: 822; y: Theme.statusH + 26; width: 1060
+            height: 1080 - y - 280
             visible: opacity > 0
             opacity: stage.navigating ? 0 : 1
             Behavior on opacity { NumberAnimation { duration: Theme.durMed } }
@@ -127,34 +134,23 @@ Window {
                 Connections { target: assistant; function onActionPressed(k) { card.flash(k) } }
             }
 
-            // first-run / idle suggestions
-            Column {
-                y: 40; width: parent.width; spacing: 26
+            HomeIdle {
+                id: idle
+                y: 40
+                width: parent.width
+                driverName: status.driverName
                 opacity: convo.empty ? 1 : 0
                 visible: opacity > 0
                 Behavior on opacity { NumberAnimation { duration: Theme.durSlow } }
-                Text {
-                    width: parent.width; horizontalAlignment: Text.AlignRight
-                    text: "Good " + (new Date().getHours() < 12 ? "morning" : new Date().getHours() < 18 ? "afternoon" : "evening")
-                          + (status.driverName && status.driverName !== "Driver" ? ", " + status.driverName : "")
-                    color: Theme.text; font.family: Theme.familyDisplay; font.pixelSize: 44; font.weight: Font.Light
-                }
-                Text {
-                    width: parent.width; horizontalAlignment: Text.AlignRight
-                    text: assistant.providers.voice ? (assistant.providers.handsfree ? "Just start talking — or try one of these"
-                                                                                      : "Tap the orb to talk — or try one of these")
-                                                    : "Type a request — or try one of these"
-                    color: Theme.textDim; font.family: Theme.family; font.pixelSize: 24
-                }
-                Flow {
-                    width: parent.width; spacing: 14; layoutDirection: Qt.RightToLeft
-                    Repeater {
-                        model: ["Plan a weekend trip to Lake Tahoe", "Find a coffee shop nearby",
-                                "What's the weather tomorrow?", "Set the cabin to 70 and warm my seat",
-                                "What's the latest tech news?"]
-                        PillButton { text: modelData; icon: "sparkle"; onClicked: assistant.submitText(modelData) }
-                    }
-                }
+            }
+            DayBriefCard {
+                id: dayBriefCard
+                width: parent.width
+                anchors.top: convo.empty ? idle.bottom : card.bottom
+                anchors.topMargin: 18
+                anchors.bottom: parent.bottom
+                suppressed: stage.navigating || !!assistant.card || (assistant.state !== "idle" && dayBriefCard.briefState === "done")
+                z: 2
             }
         }
 
@@ -252,6 +248,7 @@ Window {
             onAppSelected: (i, key) => {
                 if (key === "nav") assistant.openLocationMap()
                 else if (key === "home") assistant.closeLocationMap()
+                else if (key === "car") assistant.toggleVehiclePanel()
                 else toast.show("Opens the " + key + " app on the vehicle")
             }
         }

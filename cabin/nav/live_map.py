@@ -29,8 +29,11 @@ PREWARM_S = 30.0
 PREFETCH_ZOOM = (12.0, 16.0)       # the follow camera sits at 16
 OVERVIEW_EASE_MS = 800.0           # zoom out to the whole trip
 OVERVIEW_HOLD_S = 3.0              # then show it, car to destination, this long
+OVERVIEW_BUTTON_HOLD_S = 5.0       # explicit Overview button holds destination view for 5 seconds
 FOLLOW_EASE_MS = 1500.0            # before gliding down onto the car
 DRAG_HOLD_S = 10.0                 # a dragged map stays put this long before following again
+MIN_ZOOM_OFFSET = -7.5
+MAX_ZOOM_OFFSET = 2.5
 _PIN_SPEED_MPS = 1.0
 
 def _meters(lat1: float, lon1: float, lat2: float, lon2: float) -> float:
@@ -112,17 +115,29 @@ def load_library():
     lib.nova_map_set_route.argtypes = [ctypes.c_void_p, ctypes.c_char_p]
     for name, types in (
         ("nova_map_set_pins", [ctypes.c_void_p, ctypes.c_char_p]),
+        ("nova_map_set_stops", [ctypes.c_void_p, ctypes.c_char_p]),
+        ("nova_map_set_results", [ctypes.c_void_p, ctypes.c_char_p]),
+        ("nova_map_set_maneuver", [ctypes.c_void_p, ctypes.c_char_p]),
         ("nova_map_fit", [ctypes.c_void_p, ctypes.c_double, ctypes.c_double, ctypes.c_double,
                           ctypes.c_double, ctypes.c_double, ctypes.c_double]),
         ("nova_map_camera", [ctypes.c_void_p, ctypes.c_double, ctypes.c_double,
                              ctypes.c_double, ctypes.c_double]),
+        ("nova_map_ease_camera", [ctypes.c_void_p, ctypes.c_double, ctypes.c_double,
+                                  ctypes.c_double, ctypes.c_double, ctypes.c_double,
+                                  ctypes.c_double, ctypes.c_double]),
         ("nova_map_prefetch", [ctypes.c_void_p, ctypes.c_char_p, ctypes.c_double, ctypes.c_double]),
         ("nova_map_move_by", [ctypes.c_void_p, ctypes.c_double, ctypes.c_double]),
         ("nova_map_gesture", [ctypes.c_void_p, ctypes.c_int]),
+        ("nova_map_scale_by", [ctypes.c_void_p, ctypes.c_double, ctypes.c_double, ctypes.c_double, ctypes.c_double]),
+        ("nova_map_follow_zoom", [ctypes.c_void_p, ctypes.c_double]),
     ):
         fn = getattr(lib, name, None)
         if fn is not None:
             fn.argtypes = types
+    bearing_fn = getattr(lib, "nova_map_bearing", None)
+    if bearing_fn is not None:
+        bearing_fn.argtypes = [ctypes.c_void_p]
+        bearing_fn.restype = ctypes.c_double
     lib.nova_map_take.argtypes = [ctypes.c_void_p, ctypes.POINTER(ctypes.c_uint32),
                                   ctypes.POINTER(ctypes.c_uint32), ctypes.POINTER(ctypes.c_uint32)]
     lib.nova_map_take.restype = ctypes.POINTER(ctypes.c_uint8)
@@ -142,8 +157,15 @@ def _latlon(point) -> tuple[float, float] | None:
     return float(lat), float(lon)
 
 
-def route_geojson(points, limit: int = 400) -> str:
-    """One blue line. Points are GeoPoints or (lat, lon) pairs, thinned to `limit`."""
+_CONG_CODE = {"low": "l", "moderate": "m", "heavy": "h", "severe": "s"}
+
+
+def _json_str(s: str) -> str:
+    import json
+    return json.dumps(str(s), ensure_ascii=False)
+
+
+def _coords_list(points) -> list[tuple[float, float]]:
     coords: list[tuple[float, float]] = []
     for point in points or ():
         lon = getattr(point, "lon", None)
@@ -153,14 +175,123 @@ def route_geojson(points, limit: int = 400) -> str:
                 continue
             lat, lon = point[0], point[1]
         coords.append((float(lon), float(lat)))
+    return coords
+
+
+def route_geojson(points, limit: int = 400, congestion: list[str] | None = None) -> str:
+    """Traffic-colored or blue line. Points are GeoPoints or (lat, lon) pairs, thinned to `limit`."""
+    raw = _coords_list(points)
+    if len(raw) < 2:
+        return _EMPTY
+    coords = raw
+    cong_list = [str(c).lower() for c in (congestion or ())]
     if len(coords) > limit:
         from cabin.services.maps import simplify
         coords = [(lon, lat) for lat, lon in simplify([(lat, lon) for lon, lat in coords], limit)]
     if len(coords) < 2:
         return _EMPTY
+    if not cong_list:
+        body = ",".join(f"[{lon:.6f},{lat:.6f}]" for lon, lat in coords)
+        return ('{"type":"FeatureCollection","features":[{"type":"Feature","properties":{"c":"u"},'
+                '"geometry":{"type":"LineString","coordinates":[' + body + ']}}]}')
+
+    seg_count = len(coords) - 1
+    src_count = len(cong_list)
+    features: list[str] = []
+    run_code: str | None = None
+    run_pts: list[tuple[float, float]] = []
+    for idx in range(seg_count):
+        src_idx = min(src_count - 1, int(idx * src_count / seg_count))
+        code = _CONG_CODE.get(cong_list[src_idx], "u")
+        if run_code is None:
+            run_code = code
+            run_pts = [coords[idx], coords[idx + 1]]
+        elif code == run_code:
+            run_pts.append(coords[idx + 1])
+        else:
+            body = ",".join(f"[{lon:.6f},{lat:.6f}]" for lon, lat in run_pts)
+            features.append(
+                '{"type":"Feature","properties":{"c":"%s"},"geometry":{"type":"LineString","coordinates":[%s]}}'
+                % (run_code, body)
+            )
+            run_code = code
+            run_pts = [coords[idx], coords[idx + 1]]
+    if run_code is not None and len(run_pts) >= 2:
+        body = ",".join(f"[{lon:.6f},{lat:.6f}]" for lon, lat in run_pts)
+        features.append(
+            '{"type":"Feature","properties":{"c":"%s"},"geometry":{"type":"LineString","coordinates":[%s]}}'
+            % (run_code, body)
+        )
+    return '{"type":"FeatureCollection","features":[' + ",".join(features) + "]}"
+
+
+def stops_geojson(stops) -> str:
+    """Named intermediate waypoints and final destination for `dos-stops`."""
+    features: list[str] = []
+    items = list(stops or ())
+    for idx, stop in enumerate(items):
+        if isinstance(stop, dict):
+            lat, lon = stop.get("lat"), stop.get("lon")
+            name = str(stop.get("name") or f"Stop {idx + 1}")
+            dest = bool(stop.get("dest", idx == len(items) - 1))
+        else:
+            pt = _latlon(stop)
+            if pt is None:
+                continue
+            lat, lon = pt
+            name = str(getattr(stop, "name", "") or (stop[2] if not hasattr(stop, "lat") and len(stop) > 2 else f"Stop {idx + 1}"))
+            dest = bool(stop[3] if not hasattr(stop, "lat") and len(stop) > 3 else (idx == len(items) - 1))
+        if lat is None or lon is None:
+            continue
+        features.append(
+            '{"type":"Feature","properties":{"name":%s,"dest":%s},"geometry":{"type":"Point","coordinates":[%.6f,%.6f]}}'
+            % (_json_str(name), "true" if dest else "false", float(lon), float(lat))
+        )
+    return '{"type":"FeatureCollection","features":[' + ",".join(features) + "]}" if features else _EMPTY
+
+
+def results_geojson(results) -> str:
+    """Numbered POI search results for `dos-results`."""
+    features: list[str] = []
+    for idx, item in enumerate(results or (), start=1):
+        if isinstance(item, dict):
+            lat, lon = item.get("lat"), item.get("lon")
+            name = str(item.get("name") or f"Place {idx}")
+        else:
+            pt = _latlon(item)
+            if pt is None:
+                continue
+            lat, lon = pt
+            name = str(getattr(item, "name", "") or f"Place {idx}")
+        if lat is None or lon is None:
+            continue
+        features.append(
+            '{"type":"Feature","properties":{"n":%d,"name":%s},"geometry":{"type":"Point","coordinates":[%.6f,%.6f]}}'
+            % (idx, _json_str(name), float(lon), float(lat))
+        )
+    return '{"type":"FeatureCollection","features":[' + ",".join(features) + "]}" if features else _EMPTY
+
+
+def maneuver_geojson(seg_points, bearing_deg: float | None = None) -> str:
+    """Highlighted turn segment + 3D road-aligned arrowhead for `dos-man`."""
+    coords = _coords_list(seg_points)
+    if len(coords) < 2:
+        return _EMPTY
     body = ",".join(f"[{lon:.6f},{lat:.6f}]" for lon, lat in coords)
-    return ('{"type":"FeatureCollection","features":[{"type":"Feature","properties":{"c":"u"},'
-            '"geometry":{"type":"LineString","coordinates":[' + body + ']}}]}')
+    if bearing_deg is None:
+        p1, p2 = coords[-2], coords[-1]
+        dlon = math.radians(p2[0] - p1[0])
+        la1, la2 = math.radians(p1[1]), math.radians(p2[1])
+        y = math.sin(dlon) * math.cos(la2)
+        x = math.cos(la1) * math.sin(la2) - math.sin(la1) * math.cos(la2) * math.cos(dlon)
+        bearing_deg = (math.degrees(math.atan2(y, x)) + 360.0) % 360.0
+    head_lon, head_lat = coords[-1]
+    return (
+        '{"type":"FeatureCollection","features":['
+        '{"type":"Feature","properties":{"k":"seg"},"geometry":{"type":"LineString","coordinates":[' + body + ']}},'
+        '{"type":"Feature","properties":{"k":"head","b":%.2f},"geometry":{"type":"Point","coordinates":[%.6f,%.6f]}}'
+        ']}'
+    ) % (float(bearing_deg), head_lon, head_lat)
 
 
 _KINDS = {"dest", "poi", "charge"}
@@ -225,7 +356,17 @@ class LiveMap:
         self._pins: list = []
         self._preview_route: list = []
         self._nav_route: list = []
+        self._congestion: list[str] = []
+        self._stops: list = []
+        self._results: list = []
+        self._maneuver: tuple = ([], None)
+        self._camera_mode: str = "follow_3d"
+        self._zoom_offset: float = 0.0
+        self._north_up_override: bool | None = None
+        self._dragging: bool = False
+        self._overview_timer: threading.Timer | None = None
         self._fix: dict | None = None
+        self._last_fix_state: str | None = None
         self._pin = PositionPin()
         self._warned = False
         self._warmed = False
@@ -297,14 +438,21 @@ class LiveMap:
     def on_gps(self, fix) -> None:
         if not isinstance(fix, dict) or "lat" not in fix or "lon" not in fix:
             return
-        lat, lon = self._pin.update(float(fix["lat"]), float(fix["lon"]), float(fix.get("speed_mps") or 0.0),
-                                    fix.get("accuracy_m"))
+        fix_state = str(fix.get("fix_state") or "")
+        state_changed = bool(fix_state and fix_state != self._last_fix_state)
+        if state_changed:
+            self._pin = PositionPin()
+            self._last_fix_state = fix_state
+        speed = 0.0 if fix.get("stationary") else float(fix.get("speed_mps") or 0.0)
+        lat, lon = self._pin.update(float(fix["lat"]), float(fix["lon"]), speed, fix.get("accuracy_m"))
         self._fix = {**fix, "lat": lat, "lon": lon}
-        if not self._warmed:
+        if not self._warmed and fix_state != "no_fix":
             self._warmed = True
             self.prewarm()
         if self._map and self._lib:
             self._lib.nova_map_set_car(self._map, lat, lon, float(fix.get("heading") or 0.0))
+            if state_changed and not self._preview and time.monotonic() >= self._overview_until:
+                self._follow(0.0)
         if self._shown or self._preview:
             self._apply_pace()
 
@@ -327,18 +475,73 @@ class LiveMap:
 
     def clear(self) -> None:
         """Forget the last route and pins so the next trip never shows an old line."""
+        self._cancel_overview()
         self._nav_route, self._pins, self._preview_route = [], [], []
+        self._congestion, self._stops, self._results = [], [], []
+        self._maneuver = ([], None)
         self._preview = False
-        self._overviewed, self._overview_until = None, 0.0
+        self._camera_mode = "follow_3d"
+        self._zoom_offset = 0.0
+        self._overviewed = None
         if self._map and self._lib:
             self._push_route()
         self._apply_pace()
 
+    def set_camera_mode(self, mode: str) -> None:
+        self._camera_mode = "overview" if str(mode).lower() == "overview" else "follow_3d"
+        if not self._map or not self._lib:
+            return
+        points = self._line()
+        if self._camera_mode == "overview" and len(points) >= 2:
+            fit = self._fn("nova_map_fit")
+            here = self._position()[:2]
+            box = frame_bounds([here] + [p for p in (_latlon(x) for x in points) if p is not None])
+            if fit is not None and box is not None:
+                self._lib.nova_map_follow(self._map, 0, 0, 15.0, 0.0, 0.0, 0.0)
+                fit(self._map, box[0], box[1], box[2], box[3], 72.0, 500.0)
+                return
+        self._follow(500.0)
+
+    def set_stops(self, stops) -> None:
+        self._stops = list(stops or ())
+        fn = self._fn("nova_map_set_stops")
+        if fn is not None and self._map:
+            fn(self._map, stops_geojson(self._stops).encode())
+
+    def set_results(self, results) -> None:
+        self._results = list(results or ())
+        fn = self._fn("nova_map_set_results")
+        if fn is not None and self._map:
+            fn(self._map, results_geojson(self._results).encode())
+
+    def set_maneuver(self, seg_points, bearing_deg: float | None = None) -> None:
+        self._maneuver = (list(seg_points or ()), bearing_deg)
+        fn = self._fn("nova_map_set_maneuver")
+        if fn is not None and self._map:
+            fn(self._map, maneuver_geojson(self._maneuver[0], bearing_deg).encode())
+
     def on_nav(self, value) -> None:
+        if isinstance(value, dict) and value.get("_patch"):
+            return
         if isinstance(value, dict) and value.get("active") is False:
             self.clear()
             return
-        if not isinstance(value, dict) or not value.get("map"):
+        if not isinstance(value, dict):
+            return
+        if "congestion" in value:
+            self._congestion = list(value.get("congestion") or ())
+        if "stops" in value:
+            self._stops = list(value.get("stops") or ())
+        if "results" in value:
+            self._results = list(value.get("results") or ())
+        if "maneuver" in value and isinstance(value["maneuver"], dict):
+            m = value["maneuver"]
+            self._maneuver = (list(m.get("points") or ()), m.get("bearing"))
+        if "camera_mode" in value and value["camera_mode"] in ("follow_3d", "overview"):
+            self._camera_mode = str(value["camera_mode"])
+        if not value.get("map"):
+            if self._shown and self._map and self._lib:
+                self.set_camera_mode(self._camera_mode)
             return
         route = value.get("route")
         if route:
@@ -350,6 +553,7 @@ class LiveMap:
         self.show(announce=False)
 
     async def close(self) -> None:
+        self._cancel_overview()
         lib, handle, self._map = self._lib, self._map, None
         self._shown = False
         if lib is not None and handle:
@@ -373,6 +577,8 @@ class LiveMap:
 
     def _heading_up(self) -> bool:
         """North-up by default: a weak fix makes the heading swing and the map spin."""
+        if self._north_up_override is not None:
+            return not self._north_up_override
         cfg = getattr(self.engine, "cfg", None)
         return bool(cfg is not None and str(cfg.get("MAP_HEADING_UP", "off")).lower() in ("1", "on", "true", "yes"))
 
@@ -460,9 +666,18 @@ class LiveMap:
         if not self._map or not self._lib:
             return
         points = self._line()
-        line = route_geojson(points)
+        line = route_geojson(points, congestion=self._congestion if self._congestion else None)
         self._lib.nova_map_set_route(self._map, line.encode())
-        self._prefetch(line)
+        self._prefetch(route_geojson(points) if self._congestion else line)
+        stops_fn = self._fn("nova_map_set_stops")
+        if stops_fn is not None:
+            stops_fn(self._map, stops_geojson(self._stops).encode())
+        results_fn = self._fn("nova_map_set_results")
+        if results_fn is not None:
+            results_fn(self._map, results_geojson(self._results).encode())
+        man_fn = self._fn("nova_map_set_maneuver")
+        if man_fn is not None:
+            man_fn(self._map, maneuver_geojson(self._maneuver[0], self._maneuver[1]).encode())
         pins = self._fn("nova_map_set_pins")
         shown = [] if self._follow_only else list(self._pins)
         end = _latlon(points[-1]) if len(points) >= 2 else None
@@ -477,12 +692,66 @@ class LiveMap:
             return
         if time.monotonic() < self._overview_until:
             return                                                    # the trip overview is still on screen
+        if self._camera_mode == "overview" and len(points) >= 2:
+            self.set_camera_mode("overview")
+            return
         self._follow(400.0)
 
     def _follow(self, ease_ms: float) -> None:
         if self._map and self._lib:
             up = 1 if (len(self._line()) >= 2 and self._heading_up()) else 0
-            self._lib.nova_map_follow(self._map, 1, up, 16.0, 0.0, 0.0, ease_ms)
+            cfg = getattr(self.engine, "cfg", None)
+            use_3d = self._has_destination() and self._camera_mode == "follow_3d" and (
+                cfg is None or not hasattr(cfg, "flag") or cfg.flag("MAP_3D", True)
+            )
+            base_zoom = 17.5 if use_3d else 16.0
+            zoom = max(4.0, min(20.0, base_zoom + self._zoom_offset))
+            if use_3d:
+                self._lib.nova_map_follow(self._map, 1, up, zoom, 45.0, 180.0, ease_ms)
+            else:
+                self._lib.nova_map_follow(self._map, 1, up, zoom, 0.0, 0.0, ease_ms)
+
+    def _cancel_overview(self) -> None:
+        self._overview_gen += 1
+        self._overview_until = 0.0
+        timer, self._overview_timer = self._overview_timer, None
+        if timer is not None:
+            timer.cancel()
+
+    def _emit_nav_patch(self, **fields) -> None:
+        self.engine.emit("nav", {"_patch": True, **fields})
+
+    def _overview_points(self) -> list[tuple[float, float]]:
+        pts = [p for p in (_latlon(x) for x in self._line()) if p is not None]
+        for item in self._stops:
+            p = _latlon(item)
+            if p is not None:
+                pts.append(p)
+        for pin in self._pins:
+            p = _latlon(pin)
+            if p is not None:
+                pts.append(p)
+        return pts
+
+    def _schedule_overview_return(self, hold_s: float, *, reset_mode: bool = False) -> None:
+        gen = self._overview_gen
+        wait = (OVERVIEW_EASE_MS / 1000.0) + max(0.0, float(hold_s))
+        self._overview_until = time.monotonic() + wait
+
+        def done() -> None:
+            if gen == self._overview_gen and self._map:
+                self._overview_until = 0.0
+                self._overview_timer = None
+                if reset_mode:
+                    self._camera_mode = "follow_3d"
+                self._follow(FOLLOW_EASE_MS)
+                if reset_mode:
+                    self._emit_nav_patch(camera_mode="follow_3d")
+
+        timer = threading.Timer(wait, done)
+        timer.daemon = True
+        self._overview_timer = timer
+        timer.start()
 
     def _overview(self, points) -> None:
         """A new trip: zoom out to the car and the destination, hold, then glide down onto the car."""
@@ -492,20 +761,81 @@ class LiveMap:
         if fit is None or box is None:
             self._follow(400.0)
             return
+        self._cancel_overview()
         self._lib.nova_map_follow(self._map, 0, 0, 16.0, 0.0, 0.0, 0.0)
         fit(self._map, box[0], box[1], box[2], box[3], 72.0, OVERVIEW_EASE_MS)
-        self._overview_gen += 1
-        gen = self._overview_gen
-        wait = OVERVIEW_EASE_MS / 1000.0 + OVERVIEW_HOLD_S
-        self._overview_until = time.monotonic() + wait
+        self._schedule_overview_return(OVERVIEW_HOLD_S, reset_mode=False)
 
-        def done() -> None:
-            if gen == self._overview_gen and self._map:
-                self._overview_until = 0.0
-                self._follow(FOLLOW_EASE_MS)
-        timer = threading.Timer(wait, done)
-        timer.daemon = True
-        timer.start()
+    def trigger_overview(self, hold_s: float = OVERVIEW_BUTTON_HOLD_S) -> bool:
+        """Zoom out to top-level route + destination view for ``hold_s`` seconds, then return to puck follow."""
+        if not self._map or not self._lib:
+            return False
+        fit = self._fn("nova_map_fit")
+        here = self._position()[:2]
+        pts = self._overview_points()
+        box = frame_bounds([here] + pts) if pts else None
+        if fit is None or box is None:
+            return False
+        self._cancel_overview()
+        self._dragging = False
+        self._camera_mode = "overview"
+        self._lib.nova_map_follow(self._map, 0, 0, 16.0, 0.0, 0.0, 0.0)
+        fit(self._map, box[0], box[1], box[2], box[3], 72.0, OVERVIEW_EASE_MS)
+        self._emit_nav_patch(camera_mode="overview")
+        self._schedule_overview_return(hold_s, reset_mode=True)
+        return True
+
+    def bearing(self) -> float:
+        fn = self._fn("nova_map_bearing")
+        if fn is not None and self._map:
+            try:
+                return float(fn(self._map))
+            except Exception:  # noqa: BLE001
+                return 0.0
+        return 0.0
+
+    def zoom_by(self, delta: float, ax: float | None = None, ay: float | None = None) -> float:
+        """Zoom the map smoothly by ``delta`` zoom levels (mouse wheel or +/- buttons)."""
+        step = max(-2.0, min(2.0, float(delta)))
+        if abs(step) < 1e-4:
+            return self._zoom_offset
+        self._zoom_offset = max(MIN_ZOOM_OFFSET, min(MAX_ZOOM_OFFSET, self._zoom_offset + step))
+        if time.monotonic() < self._overview_until:
+            self._cancel_overview()
+            self._camera_mode = "follow_3d"
+        if self._map and self._lib:
+            following = not self._preview and not self._dragging and self._camera_mode != "overview"
+            follow_zoom = self._fn("nova_map_follow_zoom")
+            scale_by = self._fn("nova_map_scale_by")
+            if following:
+                if follow_zoom is not None:
+                    follow_zoom(self._map, step)
+                else:
+                    self._follow(200.0)
+            else:
+                if scale_by is not None:
+                    x = 512.0 if ax is None else float(ax)
+                    y = 300.0 if ay is None else float(ay)
+                    scale_by(self._map, 2.0 ** step, x, y, 180.0)
+                if not self._preview and follow_zoom is not None:
+                    follow_zoom(self._map, step)
+        return self._zoom_offset
+
+    def calibrate_north(self) -> dict:
+        """Calibrate camera bearing to North-up (0 degrees) and center on the car."""
+        self._cancel_overview()
+        self.hold(False)
+        self._north_up_override = True
+        self._camera_mode = "follow_3d"
+        if self._map and self._lib:
+            if self._preview and not self._shown:
+                ease = self._fn("nova_map_ease_camera")
+                if ease is not None:
+                    ease(self._map, math.nan, math.nan, math.nan, 0.0, math.nan, -1.0, 450.0)
+            else:
+                self._follow(450.0)
+        self._emit_nav_patch(north_up=True, bearing=0.0, camera_mode="follow_3d")
+        return {"north_up": True, "bearing": 0.0}
 
     def drag(self, dx: float, dy: float) -> None:
         """Pan by map pixels; following pauses while the map is being looked around."""
@@ -514,6 +844,9 @@ class LiveMap:
             move(self._map, dx, dy)
 
     def hold(self, on: bool) -> None:
+        self._dragging = bool(on)
+        if on:
+            self._cancel_overview()
         gesture = self._fn("nova_map_gesture")
         if gesture is not None and self._map:
             gesture(self._map, 1 if on else 0)
@@ -610,12 +943,32 @@ class MapFrameItem(QQuickPaintedItem):
         self._timer.timeout.connect(self.update)
         self._timer.start()
         self._scale = 1.0
+        self._img_x = 0.0
+        self._img_y = 0.0
         self._last = None
         self._release = QTimer(self)
         self._release.setSingleShot(True)
         self._release.setInterval(int(DRAG_HOLD_S * 1000))
         self._release.timeout.connect(lambda: _session is not None and _session.hold(False))
         self.setAcceptedMouseButtons(Qt.MouseButton.LeftButton)
+
+    def wheelEvent(self, event) -> None:
+        if _session is None:
+            event.ignore()
+            return
+        dy = event.angleDelta().y()
+        if not dy:
+            dy = event.pixelDelta().y()
+        if not dy:
+            event.ignore()
+            return
+        steps = max(-1.5, min(1.5, (dy / 120.0) * 0.65))
+        pos = event.position()
+        k = 1.0 / self._scale if self._scale > 0 else 1.0
+        ax = (pos.x() - self._img_x) * k
+        ay = (pos.y() - self._img_y) * k
+        _session.zoom_by(steps, ax=ax, ay=ay)
+        event.accept()
 
     def mousePressEvent(self, event) -> None:
         if _session is None:
@@ -652,6 +1005,8 @@ class MapFrameItem(QQuickPaintedItem):
         dw, dh = img.width() * scale, img.height() * scale
         x = target.x() + (target.width() - dw) / 2
         y = target.y() + (target.height() - dh) / 2
+        self._img_x = x
+        self._img_y = y
         painter.setClipRect(target)
         painter.drawImage(QRectF(x, y, dw, dh), img)
 

@@ -42,6 +42,23 @@ class Route:
     distance_m: float
     duration_s: float
     coords: list[tuple[float, float]]          # (lat, lon)
+    congestion: list[str] = field(default_factory=list)
+    steps: list[dict] = field(default_factory=list)
+    waypoints: list[dict] = field(default_factory=list)
+    has_tolls: bool = False
+
+
+def is_valid_mapbox_token(token: str | None) -> bool:
+    """Return True if *token* is a non-empty, non-placeholder Mapbox token."""
+    t = str(token or "").strip()
+    if not t or any(ch.isspace() for ch in t):
+        return False
+    low = t.lower()
+    if low in ("none", "null", "unset", "disabled", "test", "demo"):
+        return False
+    if "your_" in low or "placeholder" in low or "example" in low:
+        return False
+    return True
 
 
 # ── geometry ──────────────────────────────────────────────────────
@@ -164,7 +181,7 @@ class Maps:
         self.mapbox = cfg.get("MAPBOX_ACCESS_TOKEN")
         self.google = cfg.get("GOOGLE_MAPS_API_KEY")
         pref = cfg.get("MAP_PROVIDER", "auto").lower()
-        self.use_mapbox = bool(self.mapbox) and pref in ("auto", "mapbox")
+        self.use_mapbox = is_valid_mapbox_token(self.mapbox) and pref in ("auto", "mapbox")
         self.style = cfg.get("MAPBOX_STYLE", "mapbox/navigation-night-v1")
         self._nominatim_lock = asyncio.Lock()   # 1 req/s policy
 
@@ -298,26 +315,69 @@ class Maps:
         return out
 
     # ── routing ──
-    async def route(self, a: tuple[float, float], b: tuple[float, float]) -> Route:
+    async def route(self, a: tuple[float, float], b: tuple[float, float], *,
+                    exclude_tolls: bool = False) -> Route:
+        return await self.route_stops([a, b], exclude_tolls=exclude_tolls)
+
+    async def route_stops(self, stops: list[tuple[float, float]], *,
+                          exclude_tolls: bool = False) -> Route:
+        if len(stops) < 2:
+            raise ValueError("at least 2 stops are required for routing")
         if self.use_mapbox:
             try:
+                coords_param = ";".join(f"{lon},{lat}" for lat, lon in stops)
+                params: dict[str, str] = {
+                    "geometries": "polyline6",
+                    "overview": "full",
+                    "steps": "true",
+                    "banner_instructions": "true",
+                    "voice_instructions": "true",
+                    "annotations": "congestion,maxspeed,duration,distance",
+                    "radiuses": ";".join("unlimited" for _ in stops),
+                    "access_token": str(self.mapbox),
+                }
+                if exclude_tolls:
+                    params["exclude"] = "toll"
                 r = await self.http.get(
-                    f"https://api.mapbox.com/directions/v5/mapbox/driving-traffic/{a[1]},{a[0]};{b[1]},{b[0]}",
-                    params={"geometries": "polyline6", "overview": "full", "radiuses": "unlimited;unlimited",
-                            "access_token": self.mapbox})
+                    f"https://api.mapbox.com/directions/v5/mapbox/driving-traffic/{coords_param}",
+                    params=params)
                 r.raise_for_status()
-                rt = r.json()["routes"][0]
-                return Route(rt["distance"], rt["duration"], decode_polyline(rt["geometry"], 6))
+                payload = r.json()
+                rt = payload["routes"][0]
+                legs = rt.get("legs") or []
+                congestion: list[str] = []
+                steps: list[dict] = []
+                has_tolls = False
+                for leg in legs:
+                    ann = leg.get("annotation") or {}
+                    congestion.extend(str(c) for c in (ann.get("congestion") or ()))
+                    for st in leg.get("steps") or ():
+                        steps.append(st)
+                        for inter in st.get("intersections") or ():
+                            classes = inter.get("classes") or ()
+                            if "toll" in classes:
+                                has_tolls = True
+                waypoints = list(payload.get("waypoints") or [])
+                return Route(
+                    rt["distance"], rt["duration"], decode_polyline(rt["geometry"], 6),
+                    congestion=congestion, steps=steps, waypoints=waypoints, has_tolls=has_tolls,
+                )
             except Exception as e:                                   # noqa: BLE001
                 log.warning("mapbox directions failed: %s", e)
-        r = await self.http.get(f"https://router.project-osrm.org/route/v1/driving/{a[1]},{a[0]};{b[1]},{b[0]}",
-                                params={"overview": "simplified", "geometries": "polyline"},
+        coords_param = ";".join(f"{lon},{lat}" for lat, lon in stops)
+        r = await self.http.get(f"https://router.project-osrm.org/route/v1/driving/{coords_param}",
+                                params={"overview": "simplified", "geometries": "polyline", "steps": "true"},
                                 headers={"User-Agent": UA})
         if r.status_code in (400, 404, 422) or not r.json().get("routes"):
             raise NoRoute("there is no driving route between here and there")
         r.raise_for_status()
-        rt = r.json()["routes"][0]
-        return Route(rt["distance"], rt["duration"], decode_polyline(rt["geometry"]))
+        payload = r.json()
+        rt = payload["routes"][0]
+        steps: list[dict] = []
+        for leg in rt.get("legs") or ():
+            steps.extend(leg.get("steps") or ())
+        return Route(rt["distance"], rt["duration"], decode_polyline(rt["geometry"]),
+                     steps=steps, waypoints=list(payload.get("waypoints") or []))
 
     # ── static map rendering ──
     async def render(self, *, w: int, h: int, pins: list[tuple[float, float, str]] | None = None,

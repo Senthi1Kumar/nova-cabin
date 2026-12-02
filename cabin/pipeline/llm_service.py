@@ -24,18 +24,25 @@
 from __future__ import annotations
 
 import asyncio
+import dataclasses
 import logging
+import re
 import time
 from collections.abc import AsyncIterator, Callable
 
 import httpx
 from openai import BadRequestError
-from pipecat.frames.frames import LLMFullResponseEndFrame, LLMFullResponseStartFrame
+from pipecat.frames.frames import (
+    LLMFullResponseEndFrame,
+    LLMFullResponseStartFrame,
+    LLMTextFrame,
+)
 from pipecat.processors.frame_processor import FrameDirection
 from pipecat.services.openai.llm import OpenAILLMService
 from pipecat.services.openrouter.llm import OpenRouterLLMService
 
 from ..config import Settings
+from ..guard import get_redactor, pii_enabled
 
 log = logging.getLogger("pipeline.llm")
 
@@ -49,6 +56,20 @@ READ_TIMEOUT_S = 60.0
 def rejects_stream_options(error: BaseException) -> bool:
     text = str(error)
     return getattr(error, "status_code", None) == 400 and ("stream_options" in text or "include_usage" in text)
+
+
+_VERSION_SUFFIX = re.compile(r"-(?:\d{4}-\d{2}-\d{2}|\d{8}|\d{4})$")
+
+
+def _base_model(name: str) -> str:
+    return _VERSION_SUFFIX.sub("", name.split(":")[0].strip().lower())
+
+
+def same_model(asked: str, served: str) -> bool:
+    """Whether ``served`` is the model ``asked`` for: equal after dropping a ``:variant`` and a trailing date or
+    version suffix (``-2026-10-17``, ``-20261017``, ``-1017``). Sibling models (``gpt-4o`` and ``gpt-4o-mini``)
+    differ."""
+    return _base_model(asked) == _base_model(served)
 
 
 class _CallIndex:
@@ -105,10 +126,12 @@ def normalise_tool_calls(chunk, state: _CallIndex) -> list:
 class _NormalisedStream:
     """The provider's chunk stream with tool calls normalised; closes the provider stream with it."""
 
-    def __init__(self, stream, deadline: float | None = None, on_deadline: Callable[[], None] | None = None) -> None:
+    def __init__(self, stream, deadline: float | None = None, on_deadline: Callable[[], None] | None = None,
+                 on_model: Callable[[str], None] | None = None) -> None:
         self._stream = stream
         self._deadline = deadline
         self._on_deadline = on_deadline
+        self._on_model = on_model
 
     def __aiter__(self) -> AsyncIterator:
         return self._iter()
@@ -132,6 +155,9 @@ class _NormalisedStream:
                 if self._on_deadline is not None:
                     self._on_deadline()
                 return
+            served = getattr(chunk, "model", None)
+            if served and self._on_model is not None:
+                self._on_model(served)
             for piece in normalise_tool_calls(chunk, state):
                 yield piece
 
@@ -145,9 +171,13 @@ class CabinLLMMixin:
     """Cabin behaviour for any Pipecat OpenAI-compatible service class it is mixed into."""
 
     def __init__(self, *args, system: SystemFactory | None = None, on_error: ErrorHook | None = None,
-                 send_usage: bool = True, **kwargs) -> None:
+                 send_usage: bool = True, health_bus=None, model_source: Callable[[], str | None] | None = None,
+                 **kwargs) -> None:
         self._system_factory = system
+        self._model_source = model_source
         self.on_error = on_error
+        self.health_bus = health_bus  # bus that gets ``runtime.health`` when another model answers
+        self._served_reported = False
         self.send_usage = send_usage
         self.usage_cost = 0.0
         self.inference_count = 0
@@ -156,6 +186,7 @@ class CabinLLMMixin:
         self.deadline_hit = False
         self.tools_ran: Callable[[], bool] | None = None
         self._round_called = False
+        self._restore_text = None
         super().__init__(*args, **kwargs)
 
     def create_client(self, *args, **kwargs):
@@ -163,6 +194,10 @@ class CabinLLMMixin:
         return client.with_options(timeout=httpx.Timeout(READ_TIMEOUT_S, connect=CONNECT_TIMEOUT_S), max_retries=0)
 
     def build_chat_completion_params(self, params_from_context) -> dict:
+        model = self._model_source() if self._model_source is not None else None
+        if model and getattr(self._settings, "model", None) != model:
+            self._settings.model = model
+            self._sync_model_name_to_metrics()
         params = super().build_chat_completion_params(params_from_context)
         if not self.send_usage:
             params.pop("stream_options", None)
@@ -177,7 +212,24 @@ class CabinLLMMixin:
             else:
                 messages.insert(0, system)
             params["messages"] = messages
+        if params.get("messages"):
+            params["messages"] = get_redactor().redact_messages(list(params["messages"]))
         return params
+
+    def _note_served(self, served: str) -> None:
+        """A chunk names the model that answered; say so once per response when it is not the one asked for."""
+        if self._served_reported:
+            return
+        asked = getattr(self._settings, "model", None)
+        if not isinstance(asked, str) or not asked or same_model(asked, served):
+            return
+        self._served_reported = True
+        log.warning("model %s answered instead of %s", served, asked)
+        if self.health_bus is not None:
+            self.health_bus.publish("runtime.health", {"child": "llm", "state": "degraded", "restarts": 0,
+                                                   "error": "", "served": served})
+        from ..telemetry import genai
+        genai.set_response_model(served)
 
     def _hit_deadline(self) -> None:
         self.deadline_hit = True
@@ -187,19 +239,33 @@ class CabinLLMMixin:
             return                                                   # a call the cut round had only begun
         if function_calls:
             self._round_called = True
+            red = get_redactor()
+            function_calls = [dataclasses.replace(c, arguments=red.restore_obj(c.arguments)) for c in function_calls]
         await super().run_function_calls(function_calls)
 
     async def push_frame(self, frame, direction: FrameDirection = FrameDirection.DOWNSTREAM):
         if isinstance(frame, LLMFullResponseStartFrame):
             self._round_called = False
             frame.after_tools = bool(self.tools_ran()) if self.tools_ran is not None else False
+            self._restore_text = get_redactor().stream_restorer()
+        elif isinstance(frame, LLMTextFrame):
+            if self._restore_text is None:
+                self._restore_text = get_redactor().stream_restorer()
+            frame.text = self._restore_text(frame.text)
+            if not frame.text:
+                return
         elif isinstance(frame, LLMFullResponseEndFrame):
+            tail = self._restore_text.flush() if self._restore_text is not None else ""
+            self._restore_text = None
+            if tail:
+                await super().push_frame(LLMTextFrame(text=tail), direction)
             frame.had_tool_calls = self._round_called
             frame.last_round = self.tool_cap is not None and self.inference_count >= self.tool_cap
         await super().push_frame(frame, direction)
 
     async def get_chat_completions(self, context):
         self.inference_count += 1
+        self._served_reported = False
         if self.deadline is not None and time.monotonic() >= self.deadline:
             self.deadline_hit = True
             return _NormalisedStream(None)
@@ -211,7 +277,7 @@ class CabinLLMMixin:
             log.info("provider rejected stream_options; retrying without it")
             self.send_usage = False
             stream = await super().get_chat_completions(context)
-        return _NormalisedStream(stream, self.deadline, self._hit_deadline)
+        return _NormalisedStream(stream, self.deadline, self._hit_deadline, self._note_served)
 
     def _token_usage(self, usage):
         self.usage_cost = float(getattr(usage, "cost", None) or 0.0)
@@ -226,7 +292,7 @@ class CabinLLMMixin:
         if self.on_error is not None:
             try:
                 self.on_error(exception if exception is not None else RuntimeError(error_msg))
-            except Exception:                                        # noqa: BLE001
+            except Exception:
                 log.exception("llm error hook failed")
         await super().push_error(error_msg, exception, *args, **kwargs)
         await self.set_usable(True)                                  # one failed turn must not retire the service
@@ -237,7 +303,28 @@ class CabinLLMService(CabinLLMMixin, OpenAILLMService):
 
 
 class CabinOpenRouterLLMService(CabinLLMMixin, OpenRouterLLMService):
-    pass
+    """OpenRouter. ``fallbacks`` become the request's ``models`` list: OpenRouter tries the next model when the
+    primary fails before the stream starts."""
+
+    def __init__(self, *args, fallbacks: list[str] | None = None, provider_sort: str = "", **kwargs) -> None:
+        self.fallbacks = list(fallbacks or [])
+        self.provider_sort = provider_sort.strip().lower()
+        super().__init__(*args, **kwargs)
+
+    def build_chat_completion_params(self, params_from_context) -> dict:
+        params = super().build_chat_completion_params(params_from_context)
+        model = params.get("model")
+        body = dict(params.get("extra_body") or {})
+        changed = False
+        if self.fallbacks and isinstance(model, str) and model:
+            body.setdefault("models", [model, *[m for m in self.fallbacks if m != model]])
+            changed = True
+        if self.provider_sort and self.provider_sort not in ("off", "none"):
+            body.setdefault("provider", {"sort": self.provider_sort})
+            changed = True
+        if changed:
+            params["extra_body"] = body
+        return params
 
 
 def _groq():
@@ -257,17 +344,26 @@ def _xai():
 NO_STREAM_OPTIONS = frozenset({"anthropic"})
 
 
-def make_llm_service(cfg: Settings, *, system: SystemFactory | None = None, on_error: ErrorHook | None = None):
+def make_llm_service(cfg: Settings, *, system: SystemFactory | None = None, on_error: ErrorHook | None = None,
+                     events=None):
     """The Pipecat service for ``Settings.llm()``; None when no provider has a key.
 
     Raises ``NotImplementedError`` for a provider this pipeline does not drive (the caller keeps the engine loop)."""
     conf = cfg.llm()
     if conf is None:
         return None
+    pii_enabled(cfg)
     provider = conf["provider"]
-    kwargs: dict = {"system": system, "on_error": on_error, "api_key": conf["api_key"]}
+    def current_model() -> str | None:
+        now = cfg.llm()
+        return now["model"] if now and now["provider"] == provider else None
+
+    kwargs: dict = {"system": system, "on_error": on_error, "health_bus": events, "api_key": conf["api_key"],
+                    "model_source": current_model}
     if provider == "openrouter":
         cls = CabinOpenRouterLLMService
+        kwargs["fallbacks"] = conf.get("fallbacks") or []
+        kwargs["provider_sort"] = cfg.get("OPENROUTER_PROVIDER_SORT", "latency")
         kwargs["default_headers"] = {"HTTP-Referer": "https://elevatics.ai/cabin-assistant", "X-Title": "Cabin Assistant"}
     elif provider in ("openai", "gemini", "anthropic"):
         cls = CabinLLMService

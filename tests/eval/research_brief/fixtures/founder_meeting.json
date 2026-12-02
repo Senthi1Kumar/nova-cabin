@@ -1,0 +1,255 @@
+{
+ "plan": {
+  "purpose": "meeting_prep",
+  "audience_note": "A driver heading to a meeting; knows the company by name only.",
+  "subtopics": [
+   {
+    "title": "Company background",
+    "queries": [
+     "Company background founder"
+    ]
+   },
+   {
+    "title": "Products",
+    "queries": [
+     "Products founder"
+    ]
+   },
+   {
+    "title": "Funding and investors",
+    "queries": [
+     "Funding and investors founder"
+    ]
+   },
+   {
+    "title": "Recent news",
+    "queries": [
+     "Recent news founder"
+    ]
+   }
+  ]
+ },
+ "search": {
+  "Company background founder": [
+   {
+    "url": "https://www.sarvam.ai/about",
+    "title": "About Sarvam",
+    "snippet": "Sarvam AI is a Bengaluru startup building Indian language models.",
+    "date": ""
+   },
+   {
+    "url": "https://www.reuters.com/technology/sarvam-ai",
+    "title": "Reuters",
+    "snippet": "Sarvam AI is a Bengaluru startup building Indian language models.",
+    "date": ""
+   },
+   {
+    "url": "https://www.sarvam.ai/careers",
+    "title": "Careers",
+    "snippet": "Sarvam AI is based in Bengaluru, India.",
+    "date": ""
+   },
+   {
+    "url": "https://sarvam.ai/contact",
+    "title": "Contact",
+    "snippet": "Sarvam AI is based in Bengaluru, India.",
+    "date": ""
+   }
+  ],
+  "Products founder": [
+   {
+    "url": "https://docs.sarvam.ai/",
+    "title": "Docs",
+    "snippet": "Sarvam offers speech and text models for Indic languages.",
+    "date": ""
+   },
+   {
+    "url": "https://techcrunch.com/sarvam",
+    "title": "TechCrunch",
+    "snippet": "Sarvam offers speech and text models for Indic languages.",
+    "date": ""
+   }
+  ],
+  "Funding and investors founder": [
+   {
+    "url": "https://economictimes.indiatimes.com/sarvam-funding",
+    "title": "Economic Times",
+    "snippet": "The company raised a Series A round led by venture investors.",
+    "date": ""
+   }
+  ],
+  "Recent news founder": [
+   {
+    "url": "https://indiaai.gov.in/mission",
+    "title": "IndiaAI",
+    "snippet": "Sarvam took part in the IndiaAI Mission foundation model programme.",
+    "date": ""
+   },
+   {
+    "url": "https://www.thehindu.com/sarvam",
+    "title": "The Hindu",
+    "snippet": "Sarvam took part in the IndiaAI Mission foundation model programme.",
+    "date": ""
+   }
+  ],
+  "*": []
+ },
+ "findings": {
+  "Company background": [
+   {
+    "text": "Sarvam AI is a Bengaluru startup building Indian language models.",
+    "status": "confirmed",
+    "sources": [
+     {
+      "url": "https://www.sarvam.ai/about",
+      "title": "About Sarvam"
+     },
+     {
+      "url": "https://www.reuters.com/technology/sarvam-ai",
+      "title": "Reuters"
+     }
+    ]
+   },
+   {
+    "text": "Sarvam AI is based in Bengaluru, India.",
+    "status": "confirmed",
+    "sources": [
+     {
+      "url": "https://www.sarvam.ai/careers",
+      "title": "Careers"
+     },
+     {
+      "url": "https://sarvam.ai/contact",
+      "title": "Contact"
+     }
+    ]
+   }
+  ],
+  "Products": [
+   {
+    "text": "Sarvam offers speech and text models for Indic languages.",
+    "status": "confirmed",
+    "sources": [
+     {
+      "url": "https://docs.sarvam.ai/",
+      "title": "Docs"
+     },
+     {
+      "url": "https://techcrunch.com/sarvam",
+      "title": "TechCrunch"
+     }
+    ]
+   }
+  ],
+  "Funding and investors": [
+   {
+    "text": "The company raised a Series A round led by venture investors.",
+    "status": "single_source",
+    "sources": [
+     {
+      "url": "https://economictimes.indiatimes.com/sarvam-funding",
+      "title": "Economic Times"
+     }
+    ]
+   }
+  ],
+  "Recent news": [
+   {
+    "text": "Sarvam took part in the IndiaAI Mission foundation model programme.",
+    "status": "confirmed",
+    "sources": [
+     {
+      "url": "https://indiaai.gov.in/mission",
+      "title": "IndiaAI",
+      "primary": true
+     },
+     {
+      "url": "https://www.thehindu.com/sarvam",
+      "title": "The Hindu"
+     }
+    ]
+   }
+  ]
+ },
+ "brief": {
+  "title": "Meeting brief: Sarvam AI",
+  "overview": "Sarvam AI builds Indian language speech and text models. It raised a Series A and joined the IndiaAI Mission. Ask about product roadmap and customers.",
+  "sections": [
+   {
+    "heading": "Company background",
+    "bullets": [
+     "Sarvam AI is a Bengaluru startup building Indian language models.",
+     "Sarvam AI is based in Bengaluru, India."
+    ],
+    "confidence": "medium"
+   },
+   {
+    "heading": "Products",
+    "bullets": [
+     "Sarvam offers speech and text models for Indic languages."
+    ],
+    "confidence": "medium"
+   },
+   {
+    "heading": "Funding and investors",
+    "bullets": [
+     "The company raised a Series A round led by venture investors."
+    ],
+    "confidence": "medium"
+   },
+   {
+    "heading": "Recent news",
+    "bullets": [
+     "Sarvam took part in the IndiaAI Mission foundation model programme."
+    ],
+    "confidence": "medium"
+   }
+  ],
+  "talking_points": [
+   "Open with the most recent development."
+  ],
+  "questions_to_ask": [
+   "What is the next milestone?"
+  ],
+  "sources": [
+   {
+    "url": "https://www.sarvam.ai/about",
+    "title": "About Sarvam"
+   },
+   {
+    "url": "https://www.reuters.com/technology/sarvam-ai",
+    "title": "Reuters"
+   },
+   {
+    "url": "https://docs.sarvam.ai/",
+    "title": "Docs"
+   },
+   {
+    "url": "https://techcrunch.com/sarvam",
+    "title": "TechCrunch"
+   },
+   {
+    "url": "https://economictimes.indiatimes.com/sarvam-funding",
+    "title": "Economic Times"
+   },
+   {
+    "url": "https://indiaai.gov.in/mission",
+    "title": "IndiaAI",
+    "primary": true
+   },
+   {
+    "url": "https://www.thehindu.com/sarvam",
+    "title": "The Hindu"
+   },
+   {
+    "url": "https://www.sarvam.ai/careers",
+    "title": "Careers"
+   },
+   {
+    "url": "https://sarvam.ai/contact",
+    "title": "Contact"
+   }
+  ],
+  "not_covered": []
+ }
+}

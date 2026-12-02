@@ -14,6 +14,7 @@ import os
 log = logging.getLogger("plugins")
 
 MODULES = (
+    "cabin.events",
     "cabin.commerce",
     "cabin.payment",
     "cabin.vehicle_tools",
@@ -22,8 +23,15 @@ MODULES = (
     "cabin.nav.plugin",
     "cabin.memory.plugin",
     "cabin.telemetry.plugin",
+    "cabin.services.openrouter_credits",
+    "cabin.google.plugin",
     "cabin.driver.plugin",
     "cabin.agents.plugin",
+    "cabin.guard.plugin",
+    "cabin.vision.plugin",
+    "cabin.presence.plugin",
+    "cabin.brief.plugin",
+    "cabin.home.plugin",
 )
 
 

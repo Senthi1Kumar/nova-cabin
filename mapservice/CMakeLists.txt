@@ -27,7 +27,8 @@ if(EXISTS "${DOS_MAPLIBRE_PREFIX}/include/maplibre_native_c.h")
   find_package(Threads REQUIRED)
   add_library(nova_map SHARED nova_map.c
     ${MAP_DIR}/map_engine.c ${MAP_DIR}/map_worker.c ${MAP_DIR}/map_follow.c ${MAP_DIR}/map_puck.c
-    ${MAP_DIR}/mapbox_url.c)
+    ${MAP_DIR}/map_style.c ${MAP_DIR}/maneuver_arrow.c ${MAP_DIR}/route_geojson.c
+    ${MAP_DIR}/route_progress.c ${MAP_DIR}/lane_layout.c ${MAP_DIR}/mapbox_url.c)
   set_target_properties(nova_map PROPERTIES C_STANDARD 23 C_EXTENSIONS ON OUTPUT_NAME nova_map)
   target_include_directories(nova_map PRIVATE
     "${CMAKE_CURRENT_SOURCE_DIR}/../../drive-os/hmi_lvgl/src"

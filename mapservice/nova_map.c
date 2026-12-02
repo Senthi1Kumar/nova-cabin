@@ -1,12 +1,14 @@
-/* In-process MapLibre view for the Qt nav panel. The worker, style and route
-   layers are the DriveOS ones. The car is not a map layer: each frame carries
-   the car's pixel, and the DriveOS puck is stamped there so it stays on that spot. */
+/* In-process MapLibre EGL 3D view for the Qt nav panel. The worker, 3D extruded buildings,
+   POI labels, maneuver arrows, traffic-colored route, and overlay layers use the DriveOS C modules.
+   The car is not a map layer: each frame carries the car's pixel, and the DriveOS puck is stamped there. */
+#include "map/maneuver_arrow.h"
 #include "map/map_engine.h"
 #include "map/map_puck.h"
 #include "map/map_style.h"
 #include "map/map_worker.h"
 
 #include <math.h>
+#include <stdatomic.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -15,6 +17,14 @@
 #define STYLE_NIGHT "mapbox://styles/mapbox/navigation-night-v1"
 #define STYLE_FREE "https://tiles.openfreemap.org/styles/dark"
 #define EMPTY "{\"type\":\"FeatureCollection\",\"features\":[]}"
+#define MAN_ARROW_PX 56
+
+static _Atomic bool s_free_style;
+static _Atomic bool s_3d_buildings = true;
+static _Atomic bool s_dense_pois = true;
+static _Atomic int s_3d_minzoom_x100 = 1500;
+static uint8_t s_arrow_px[MAN_ARROW_PX * MAN_ARROW_PX * 4];
+static int s_arrow_ready;
 
 typedef struct {
     char style[160];
@@ -114,16 +124,40 @@ static int grow(uint8_t **buf, size_t *cap, size_t need)
 
 static void add_layers(dos_map_t *m)
 {
+    const char *tp = getenv("DOS_MAP_TRAFFIC_TILES");
+    const char *font = atomic_load(&s_free_style) ? "\"Noto Sans Regular\"" : "\"DIN Pro Medium\",\"Arial Unicode MS Regular\"";
+    char b[2304];
+    char first_label[160];
+
     /* The night style requests live-traffic tiles. On the Pi those downloads arrive
        truncated ("gzip decompression failed") while the streets tiles are fine.
        DriveOS drops the two sources; route colour comes from Directions. */
-    const char *tp = getenv("DOS_MAP_TRAFFIC_TILES");
-    if (!(tp && *tp && strcmp(tp, "0"))) {
+    if (!(tp && *tp && !strcmp(tp, "0"))) {
         static const char *const live[] = {"mapbox-traffic", "mapbox-incidents"};
         dos_map_drop_sources(m, live, 2);
     }
+
+    if (!atomic_load(&s_free_style)) {
+        if (atomic_load(&s_dense_pois) && dos_map_layer_exists(m, "poi-label") && dos_style_poi_filter_json(b, sizeof b))
+            dos_map_set_filter(m, "poi-label", b);
+        if (atomic_load(&s_dense_pois) && dos_map_layer_exists(m, "settlement-subdivision-label"))
+            dos_map_set_layer_max_zoom(m, "settlement-subdivision-label", 19);
+        if (atomic_load(&s_3d_buildings) && dos_map_layer_exists(m, "building") &&
+            dos_map_first_layer_of_type(m, "symbol", first_label, sizeof first_label) &&
+            dos_style_buildings_json(b, sizeof b, true, atomic_load(&s_3d_minzoom_x100) / 100.0) &&
+            dos_map_add_layer_json_before(m, b, first_label)) {
+            dos_map_set_layer_property(m, "building", "visibility", "\"none\"");
+            if (dos_map_layer_exists(m, "building-outline"))
+                dos_map_set_layer_property(m, "building-outline", "visibility", "\"none\"");
+        }
+    }
+
     dos_map_set_geojson(m, "dos-route", EMPTY);
     dos_map_set_geojson(m, "dos-pins", EMPTY);
+    dos_map_set_geojson(m, "dos-man", EMPTY);
+    dos_map_set_geojson(m, "dos-stops", EMPTY);
+    dos_map_set_geojson(m, "dos-results", EMPTY);
+
     dos_map_add_layer_json(m,
         "{\"id\":\"dos-route-casing\",\"type\":\"line\",\"source\":\"dos-route\","
         "\"layout\":{\"line-join\":\"round\",\"line-cap\":\"round\"},"
@@ -134,6 +168,66 @@ static void add_layers(dos_map_t *m)
         "\"paint\":{\"line-width\":" DOS_STYLE_ROUTE_LINE_WIDTH ","
         "\"line-color\":[\"match\",[\"get\",\"c\"],"
         "\"l\",\"#4a86ff\",\"m\",\"#f4b63f\",\"h\",\"#e8553d\",\"s\",\"#9b1c2e\",\"#4a86ff\"]}}");
+
+    /* Highlighted turn segment + 3D road-aligned maneuver arrowhead */
+    if (!s_arrow_ready) {
+        dos_maneuver_arrow_render(s_arrow_px, MAN_ARROW_PX);
+        s_arrow_ready = 1;
+    }
+    dos_map_set_image(m, "dos-arrow", s_arrow_px, MAN_ARROW_PX, MAN_ARROW_PX);
+    dos_map_add_layer_json(m,
+        "{\"id\":\"dos-man-casing\",\"type\":\"line\",\"source\":\"dos-man\","
+        "\"filter\":[\"==\",[\"get\",\"k\"],\"seg\"],"
+        "\"layout\":{\"line-join\":\"round\",\"line-cap\":\"butt\"},"
+        "\"paint\":{\"line-color\":\"#0a1a45\",\"line-width\":[\"interpolate\",[\"linear\"],[\"zoom\"],14,8,16,16,19,28]}}");
+    dos_map_add_layer_json(m,
+        "{\"id\":\"dos-man-line\",\"type\":\"line\",\"source\":\"dos-man\","
+        "\"filter\":[\"==\",[\"get\",\"k\"],\"seg\"],"
+        "\"layout\":{\"line-join\":\"round\",\"line-cap\":\"butt\"},"
+        "\"paint\":{\"line-color\":\"#ffffff\",\"line-width\":[\"interpolate\",[\"linear\"],[\"zoom\"],14,4,16,9,19,16]}}");
+    dos_map_add_layer_json(m,
+        "{\"id\":\"dos-man-head\",\"type\":\"symbol\",\"source\":\"dos-man\","
+        "\"filter\":[\"==\",[\"get\",\"k\"],\"head\"],"
+        "\"layout\":{\"icon-image\":\"dos-arrow\",\"icon-rotate\":[\"get\",\"b\"],"
+        "\"icon-rotation-alignment\":\"map\",\"icon-pitch-alignment\":\"map\","
+        "\"icon-allow-overlap\":true,\"icon-ignore-placement\":true,"
+        "\"icon-size\":[\"interpolate\",[\"linear\"],[\"zoom\"],14,0.45,19,1.1]}}");
+
+    /* Intermediate stops + final destination with readable WCAG-halod names */
+    dos_map_add_layer_json(m,
+        "{\"id\":\"dos-stop-dot\",\"type\":\"circle\",\"source\":\"dos-stops\","
+        "\"paint\":{\"circle-radius\":[\"case\",[\"get\",\"dest\"],10,8],"
+        "\"circle-color\":[\"case\",[\"get\",\"dest\"],\"#e8553d\",\"#f5c84c\"],"
+        "\"circle-stroke-color\":\"#ffffff\",\"circle-stroke-width\":2.5}}");
+    snprintf(b, sizeof b,
+        "{\"id\":\"dos-stop-name\",\"type\":\"symbol\",\"source\":\"dos-stops\","
+        "\"layout\":{\"text-field\":[\"get\",\"name\"],\"text-size\":13,\"text-max-width\":10,"
+        "\"text-anchor\":\"top\",\"text-offset\":[0,1.1],\"text-font\":[%s]},"
+        "\"paint\":{\"text-color\":\"#e8eef7\",\"text-halo-color\":\"#10141c\",\"text-halo-width\":1.8}}",
+        font);
+    dos_map_add_layer_json(m, b);
+
+    /* Numbered POI search results + names */
+    dos_map_add_layer_json(m,
+        "{\"id\":\"dos-result-dot\",\"type\":\"circle\",\"source\":\"dos-results\","
+        "\"paint\":{\"circle-radius\":12,\"circle-color\":\"#8b5cf6\","
+        "\"circle-stroke-color\":\"#ffffff\",\"circle-stroke-width\":2}}");
+    snprintf(b, sizeof b,
+        "{\"id\":\"dos-result-num\",\"type\":\"symbol\",\"source\":\"dos-results\","
+        "\"layout\":{\"text-field\":[\"to-string\",[\"get\",\"n\"]],\"text-size\":13,\"text-font\":[%s],"
+        "\"text-allow-overlap\":true,\"text-ignore-placement\":true},"
+        "\"paint\":{\"text-color\":\"#ffffff\"}}",
+        font);
+    dos_map_add_layer_json(m, b);
+    snprintf(b, sizeof b,
+        "{\"id\":\"dos-result-name\",\"type\":\"symbol\",\"source\":\"dos-results\","
+        "\"layout\":{\"text-field\":[\"get\",\"name\"],\"text-size\":13,\"text-max-width\":10,"
+        "\"text-anchor\":\"top\",\"text-offset\":[0,1.3],\"text-font\":[%s]},"
+        "\"paint\":{\"text-color\":\"#e8eef7\",\"text-halo-color\":\"#10141c\",\"text-halo-width\":1.8}}",
+        font);
+    dos_map_add_layer_json(m, b);
+
+    /* Backwards-compatible generic pins */
     dos_map_add_layer_json(m,
         "{\"id\":\"dos-pin-dot\",\"type\":\"circle\",\"source\":\"dos-pins\","
         "\"paint\":{\"circle-radius\":[\"match\",[\"get\",\"k\"],\"dest\",9,\"charge\",8,7],"
@@ -145,8 +239,17 @@ nova_map_t *nova_map_create(double lat, double lon, const char *token, const cha
                             uint32_t width, uint32_t height)
 {
     nova_map_t *n = calloc(1, sizeof *n);
+    const char *e3d = getenv("DOS_MAP_3D"), *ez = getenv("DOS_MAP_3D_MINZOOM"), *el = getenv("DOS_MAP_LABELS");
+    bool has_tok = (token && token[0]);
     if (!n) return NULL;
-    snprintf(n->style, sizeof n->style, "%s", (token && token[0]) ? STYLE_NIGHT : STYLE_FREE);
+    atomic_store(&s_free_style, !has_tok);
+    atomic_store(&s_3d_buildings, !(e3d && !strcmp(e3d, "0")));
+    atomic_store(&s_dense_pois, !(el && !strcmp(el, "0")));
+    if (ez && *ez) {
+        double mz = atof(ez);
+        if (mz >= 12.0 && mz <= 20.0) atomic_store(&s_3d_minzoom_x100, (int)lround(mz * 100.0));
+    }
+    snprintf(n->style, sizeof n->style, "%s", has_tok ? STYLE_NIGHT : STYLE_FREE);
     if (token) snprintf(n->token, sizeof n->token, "%s", token);
     if (cache) snprintf(n->cache, sizeof n->cache, "%s", cache);
     dos_map_cfg_t cfg = {
@@ -201,6 +304,31 @@ void nova_map_set_pins(nova_map_t *n, const char *geojson)
 {
     if (n && n->worker)
         dos_mapw_set_geojson(n->worker, "dos-pins", geojson && geojson[0] ? geojson : EMPTY);
+}
+
+void nova_map_set_stops(nova_map_t *n, const char *geojson)
+{
+    if (n && n->worker)
+        dos_mapw_set_geojson(n->worker, "dos-stops", geojson && geojson[0] ? geojson : EMPTY);
+}
+
+void nova_map_set_results(nova_map_t *n, const char *geojson)
+{
+    if (n && n->worker)
+        dos_mapw_set_geojson(n->worker, "dos-results", geojson && geojson[0] ? geojson : EMPTY);
+}
+
+void nova_map_set_maneuver(nova_map_t *n, const char *geojson)
+{
+    if (n && n->worker)
+        dos_mapw_set_geojson(n->worker, "dos-man", geojson && geojson[0] ? geojson : EMPTY);
+}
+
+void nova_map_ease_camera(nova_map_t *n, double lat, double lon, double zoom, double bearing,
+                          double pitch, double pad_top_px, double ms)
+{
+    if (n && n->worker)
+        dos_mapw_camera_to(n->worker, lat, lon, zoom, bearing, pitch, pad_top_px, ms);
 }
 
 void nova_map_fit(nova_map_t *n, double south, double west, double north, double east, double pad, double ms)
@@ -262,4 +390,19 @@ void nova_map_move_by(nova_map_t *n, double dx, double dy)
 void nova_map_gesture(nova_map_t *n, int on)
 {
     if (n && n->worker) dos_mapw_gesture(n->worker, on != 0);
+}
+
+void nova_map_scale_by(nova_map_t *n, double scale, double ax, double ay, double ms)
+{
+    if (n && n->worker) dos_mapw_scale_by(n->worker, scale, ax, ay, ms);
+}
+
+void nova_map_follow_zoom(nova_map_t *n, double delta_levels)
+{
+    if (n && n->worker) dos_mapw_follow_zoom(n->worker, delta_levels);
+}
+
+double nova_map_bearing(nova_map_t *n)
+{
+    return (n && n->worker) ? dos_mapw_bearing(n->worker) : 0.0;
 }

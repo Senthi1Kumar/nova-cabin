@@ -1,9 +1,9 @@
 import os
 import tempfile
 
-os.environ.setdefault("NOVA_AUDIO_MUTE", "1")
+os.environ["NOVA_AUDIO_MUTE"] = "1"
 # Tests never touch the real wallet, ledger, memory or last-fix files.
-os.environ.setdefault("NOVA_CABIN_DATA", tempfile.mkdtemp(prefix="nova-cabin-tests-"))
+os.environ["NOVA_CABIN_DATA"] = tempfile.mkdtemp(prefix="nova-cabin-tests-")
 
 import pytest  # noqa: E402
 
@@ -29,6 +29,30 @@ def _no_real_microphone(monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def _no_real_camera(monkeypatch):
+    """No test opens the host's webcam or the Hailo, whatever settings it builds: the camera finds no device and
+    the detector cannot be constructed. A test that needs either injects a fake (``Camera._source``, the tracker's
+    ``detector_factory``)."""
+    monkeypatch.setenv("VISION", "off")
+    from cabin.vision import camera, dms, scrfd, vlm
+
+    def no_device(self):
+        return None
+
+    def no_detector(self, *args, **kwargs):
+        raise ImportError("the Hailo detector is disabled in tests")
+
+    def no_vlm(self, *args, **kwargs):
+        raise ImportError("the Hailo VLM worker is disabled in tests")
+
+    monkeypatch.setattr(camera.Camera, "_source", no_device)
+    monkeypatch.setattr(scrfd.Scrfd, "__init__", no_detector)
+    monkeypatch.setattr(dms.YoloDetect, "__init__", no_detector)
+    monkeypatch.setattr(dms.YoloPose, "__init__", no_detector)
+    monkeypatch.setattr(vlm.HailoVlm, "_spawn_process", no_vlm)
+
+
+@pytest.fixture(autouse=True)
 def _restore_frontend_hooks():
     """The frontend plugin swaps module-level hooks; put the defaults back after every test."""
     from cabin import frontend
@@ -51,3 +75,19 @@ def brain(request):
     if request.param == "pipecat" and marker is not None and marker.args[0] > PIPECAT_INCREMENT:
         pytest.skip(f"needs increment {marker.args[0]} of the Pipecat LLM pipeline")
     return lambda **kw: make_rig(request.param, **kw)
+
+
+@pytest.fixture(autouse=True)
+def _research_checkpoint_db(monkeypatch, tmp_path):
+    """Research checkpoints never land in the user's cache."""
+    from cabin.agents.lc import store
+    monkeypatch.setattr(store, "DEFAULT_PATH", tmp_path / "research-checkpoints.sqlite")
+
+
+@pytest.fixture
+def frozen_clock(monkeypatch):
+    """One instant for every system prompt a test builds, so two stacks compared in one test agree on the clock."""
+    import datetime as dt
+    fixed = dt.datetime(2026, 1, 15, 9, 30, tzinfo=dt.timezone.utc)
+    monkeypatch.setattr("cabin.tools.local_now", lambda v: fixed)
+    return fixed

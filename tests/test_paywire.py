@@ -58,17 +58,18 @@ def test_ring_returns_last_n_seconds_and_pcm_frames():
     assert len(ring.frames_since(0)) == 100           # 2 s ring
 
 
-def test_reset_rebuilds_and_restores_simulated_flag(tmp_path):
+def test_reset_rebuilds_and_restores_simulated_flag(tmp_path, monkeypatch):
+    from driveos.biometrics import factory
+    monkeypatch.setattr(factory, "build_voice_first", lambda cfg, **kw: (None, "no enrollment"))
+    monkeypatch.setattr(factory, "build_face_first", lambda cfg, **kw: None)
     b = VerifierBridge(tmp_path, simulated=False, step_s=0.01)
     b._build()
-    if b.simulated:
-        assert b._sim is not None                               # no camera and no voice template
-    else:
-        assert b._voice is not None or b._face is not None      # this machine has a real verifier
+    assert b.simulated is False and b._sim is None and b.unavailable_reason     # no sim fallback
     b.reset()
-    assert b.simulated is False and b._sim is None and not b._built
+    assert b.simulated is False and b._sim is None and not b._built and not b.unavailable_reason
     sim = VerifierBridge(tmp_path, simulated=True, step_s=0.01)
     sim._build()
+    assert sim._sim is not None
     sim.reset()
     assert sim.simulated is True and not sim._built
 
@@ -131,16 +132,18 @@ async def test_approve_pays_by_real_voice_without_otp(home, monkeypatch):    # n
 
 
 @arun
-async def test_no_template_keeps_simulated_ladder_and_says_so(home):          # noqa: F811
-    _eng, pay = make(home)
+async def test_no_template_outside_sim_refuses_instead_of_simulating(home, monkeypatch):          # noqa: F811
+    from driveos.biometrics import factory
+    monkeypatch.setattr(factory, "build_voice_first", lambda cfg, **kw: (None, "no enrollment"))
+    monkeypatch.setattr(factory, "build_face_first", lambda cfg, **kw: None)
+    eng, pay = make(home)
     pay.bridge = VerifierBridge(home, simulated=False, step_s=0.01)
     seed_known(pay)
     await pay.begin(cart(4.0))
-    if not pay.bridge.simulated:
-        pytest.skip("a real camera or Voice ID is available, so checkout does not use the simulator")
-    assert any("Simulated" in str(r.get("value")) for r in pay.build_card()["rows"])
+    assert not any("Simulated" in str(r.get("value")) for r in pay.build_card()["rows"])
     await pay.intercept("approve")
     await wait_task(pay)
-    assert pay.ledger.entries()[-1].kind == "captured"
+    assert not any(e.kind == "captured" for e in pay.ledger.entries())
+    assert any("I can't verify you right now" in s for s in eng.spoken)
     pay.refresh_verifiers()
     assert pay.bridge.simulated is False and not pay.bridge._built

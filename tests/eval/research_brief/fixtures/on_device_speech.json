@@ -1,0 +1,222 @@
+{
+ "plan": {
+  "purpose": "general",
+  "audience_note": "A technical listener wanting a survey of on-device speech models.",
+  "subtopics": [
+   {
+    "title": "Speech recognition models",
+    "queries": [
+     "Speech recognition models "
+    ]
+   },
+   {
+    "title": "Speech synthesis models",
+    "queries": [
+     "Speech synthesis models "
+    ]
+   },
+   {
+    "title": "Edge hardware acceleration",
+    "queries": [
+     "Edge hardware acceleration "
+    ]
+   },
+   {
+    "title": "Latency trade-offs",
+    "queries": [
+     "Latency trade-offs "
+    ]
+   }
+  ]
+ },
+ "search": {
+  "Speech recognition models ": [
+   {
+    "url": "https://github.com/openai/whisper",
+    "title": "Whisper repo",
+    "snippet": "Whisper and Parakeet are widely used open speech recognition models.",
+    "date": ""
+   },
+   {
+    "url": "https://huggingface.co/nvidia/parakeet",
+    "title": "Parakeet card",
+    "snippet": "Whisper and Parakeet are widely used open speech recognition models.",
+    "date": ""
+   }
+  ],
+  "Speech synthesis models ": [
+   {
+    "url": "https://huggingface.co/hexgrad/Kokoro-82M",
+    "title": "Kokoro card",
+    "snippet": "Kokoro is a small open text to speech model that runs on a CPU.",
+    "date": ""
+   },
+   {
+    "url": "https://github.com/hexgrad/kokoro",
+    "title": "Kokoro repo",
+    "snippet": "Kokoro is a small open text to speech model that runs on a CPU.",
+    "date": ""
+   }
+  ],
+  "Edge hardware acceleration ": [
+   {
+    "url": "https://hailo.ai/products/ai-accelerators",
+    "title": "Hailo",
+    "snippet": "Hailo accelerators run quantised models on Raspberry Pi class boards.",
+    "date": ""
+   }
+  ],
+  "Latency trade-offs ": [
+   {
+    "url": "https://arxiv.org/abs/2010.10759",
+    "title": "arXiv paper",
+    "snippet": "Streaming recognition cuts latency but can lower accuracy compared with offline decoding.",
+    "date": ""
+   },
+   {
+    "url": "https://www.deepgram.com/learn/streaming-asr",
+    "title": "Deepgram",
+    "snippet": "Streaming recognition cuts latency but can lower accuracy compared with offline decoding.",
+    "date": ""
+   }
+  ],
+  "*": []
+ },
+ "findings": {
+  "Speech recognition models": [
+   {
+    "text": "Whisper and Parakeet are widely used open speech recognition models.",
+    "status": "confirmed",
+    "sources": [
+     {
+      "url": "https://github.com/openai/whisper",
+      "title": "Whisper repo",
+      "primary": true
+     },
+     {
+      "url": "https://huggingface.co/nvidia/parakeet",
+      "title": "Parakeet card"
+     }
+    ]
+   }
+  ],
+  "Speech synthesis models": [
+   {
+    "text": "Kokoro is a small open text to speech model that runs on a CPU.",
+    "status": "confirmed",
+    "sources": [
+     {
+      "url": "https://huggingface.co/hexgrad/Kokoro-82M",
+      "title": "Kokoro card"
+     },
+     {
+      "url": "https://github.com/hexgrad/kokoro",
+      "title": "Kokoro repo"
+     }
+    ]
+   }
+  ],
+  "Edge hardware acceleration": [
+   {
+    "text": "Hailo accelerators run quantised models on Raspberry Pi class boards.",
+    "status": "single_source",
+    "sources": [
+     {
+      "url": "https://hailo.ai/products/ai-accelerators",
+      "title": "Hailo"
+     }
+    ]
+   }
+  ],
+  "Latency trade-offs": [
+   {
+    "text": "Streaming recognition cuts latency but can lower accuracy compared with offline decoding.",
+    "status": "confirmed",
+    "sources": [
+     {
+      "url": "https://arxiv.org/abs/2010.10759",
+      "title": "arXiv paper",
+      "primary": true
+     },
+     {
+      "url": "https://www.deepgram.com/learn/streaming-asr",
+      "title": "Deepgram"
+     }
+    ]
+   }
+  ]
+ },
+ "brief": {
+  "title": "On-device speech models",
+  "overview": "Whisper and Parakeet handle recognition, Kokoro handles synthesis on a CPU, and accelerators like Hailo help on small boards. Streaming trades some accuracy for speed.",
+  "sections": [
+   {
+    "heading": "Speech recognition models",
+    "bullets": [
+     "Whisper and Parakeet are widely used open speech recognition models."
+    ],
+    "confidence": "medium"
+   },
+   {
+    "heading": "Speech synthesis models",
+    "bullets": [
+     "Kokoro is a small open text to speech model that runs on a CPU."
+    ],
+    "confidence": "medium"
+   },
+   {
+    "heading": "Edge hardware acceleration",
+    "bullets": [
+     "Hailo accelerators run quantised models on Raspberry Pi class boards."
+    ],
+    "confidence": "medium"
+   },
+   {
+    "heading": "Latency trade-offs",
+    "bullets": [
+     "Streaming recognition cuts latency but can lower accuracy compared with offline decoding."
+    ],
+    "confidence": "medium"
+   }
+  ],
+  "talking_points": [
+   "Open with the most recent development."
+  ],
+  "questions_to_ask": [
+   "What is the next milestone?"
+  ],
+  "sources": [
+   {
+    "url": "https://github.com/openai/whisper",
+    "title": "Whisper repo",
+    "primary": true
+   },
+   {
+    "url": "https://huggingface.co/nvidia/parakeet",
+    "title": "Parakeet card"
+   },
+   {
+    "url": "https://huggingface.co/hexgrad/Kokoro-82M",
+    "title": "Kokoro card"
+   },
+   {
+    "url": "https://github.com/hexgrad/kokoro",
+    "title": "Kokoro repo"
+   },
+   {
+    "url": "https://hailo.ai/products/ai-accelerators",
+    "title": "Hailo"
+   },
+   {
+    "url": "https://arxiv.org/abs/2010.10759",
+    "title": "arXiv paper",
+    "primary": true
+   },
+   {
+    "url": "https://www.deepgram.com/learn/streaming-asr",
+    "title": "Deepgram"
+   }
+  ],
+  "not_covered": []
+ }
+}

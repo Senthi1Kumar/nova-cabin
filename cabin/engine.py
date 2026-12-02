@@ -20,6 +20,7 @@ from __future__ import annotations
 import asyncio
 import collections
 import contextlib
+import contextvars
 import datetime as dt
 import json
 import logging
@@ -47,7 +48,10 @@ from .llm import ChatClient
 from .providers.wake import WakeMatcher, split_phrases
 from .services.info import Charging, Search, Weather
 from .services.maps import Maps
+from .orchestra import OFFLINE_LINE, OFFLINE_REPEAT_S, is_ambiguous_failure, is_connection_error
 from .stt import make_stt
+from .telemetry import genai, otel
+from .guard.classes import tool_class
 from .tools import Toolbox, Vehicle, gather_tools, tool_result_json
 from .tts import Speech, estimate_words, make_tts
 
@@ -74,6 +78,13 @@ class Engine:
     HISTORY = 18
     _spans = None
     _tel_failed = False
+    supervisor = None                          # child-task supervisor (cabin/events.py installs it, start() runs it)
+    _supervisor_task: asyncio.Task | None = None
+    _offline_at: float | None = None           # when the offline line was last spoken
+    _offline_clock: Callable[[], float] = staticmethod(time.monotonic)
+    _pending_reason = ""                       # why the next state change happens (turn.state ``reason``)
+    _turn_seq = 0
+    _llm_exc: BaseException | None = None      # the last exception raised by the model call itself
     pipe_speaker = None                        # Pipecat speaking pipeline when VOICE_PIPELINE=pipecat
     room = None                                # LiveKit room service when LIVEKIT_ROOM_ENABLED
     room_link_factory = None                   # replaces the LiveKit connection (tests)
@@ -89,7 +100,7 @@ class Engine:
     filler = Filler(0)
 
     def __init__(self, cfg: Settings, emit: Callable[[str, object], None], cache: Path,
-                 sim: bool = False, autopilot: bool = False) -> None:
+                 sim: bool = False, autopilot: bool = False, explicit_sim: bool | None = None) -> None:
         self.cfg = cfg
         self._emit_raw = emit
         self.emit = self._emit_traced
@@ -98,6 +109,9 @@ class Engine:
         self._tel_failed = False
         self.cache = cache
         self.sim = sim
+        # ``sim`` swaps in the offline providers and tour; ``explicit_sim`` (only ``--sim``) also simulates
+        # the peripherals: the payment verifier and the GPS feed. Left unset it follows ``sim``.
+        self.explicit_sim = sim if explicit_sim is None else explicit_sim
         self.autopilot_enabled = autopilot
         self.autopilot = None
         # The last card Nova produced, not the card on screen: it survives the turn-start clear on purpose
@@ -112,6 +126,8 @@ class Engine:
         self._turn: asyncio.Task | None = None
         self._speaker: asyncio.Task | None = None
         self._speak_q: asyncio.Queue | None = None
+        self._ctl_lock = asyncio.Lock()               # one interrupt / listen / typed-turn change at a time
+        self._oot_tasks: set[asyncio.Task] = set()    # out-of-turn speakers holding the voice; a new turn cancels them
         self._oot_lock: asyncio.Lock | None = None   # out-of-turn speech on the Pipecat turn loop, one utterance at a time
         self._spoken = ""                      # text actually voiced this turn
         self.short_tts = ShortTTS()            # spoken-word count of this turn while the thermal step is engaged
@@ -142,6 +158,7 @@ class Engine:
         self.action_handlers: dict[str, Callable[[dict], Awaitable[None]]] = {}
         self.intercepts: list[Callable[[str], Awaitable[bool]]] = []
         self.system_extra: list[str] = []
+        self.guard = None                      # tool-class gate and taint state (cabin/guard/plugin.py)
         self.speaker = None                    # SpeakerTagger: who is speaking, as a context line (brain/speaker_tag.py)
         self.planner = None
         self.memory = None
@@ -156,6 +173,8 @@ class Engine:
         # A bool is the decision taken in _end_listen, while state is still "listening".
         self._wake_needed: bool | None = None
         self._from_tap = False
+        self._turn_was_tap = False
+        self._speaker_task: asyncio.Task | None = None
         self._playback_ended_at = 0.0
         self.vad = VAD(VADConfig(sensitivity=cfg.num("VAD_SENSITIVITY", 0.6),
                                  end_silence_ms=int(cfg.num("VAD_END_SILENCE_MS", 700))))
@@ -199,12 +218,14 @@ class Engine:
             self.weather = Weather(self.cfg, self.http)
             self.charging = Charging(self.cfg, self.http, self.maps)
             conf = self.cfg.llm()
-            self.llm = ChatClient(self.http, conf) if conf else None
+            self.llm = ChatClient(self.http, conf, cfg=self.cfg) if conf else None
             self.stt = make_stt(self.cfg, self.http)
             self.tts = make_tts(self.cfg, self.http)
         self.tools = Toolbox(self.cfg, self.maps, self.search, self.weather, self.charging, self.vehicle)
         from . import plugins
         plugins.load(self)
+        if self.supervisor is not None:
+            self._supervisor_task = asyncio.ensure_future(self.supervisor.run())
         if self.memory:
             try:
                 await self.memory.load()
@@ -214,20 +235,28 @@ class Engine:
         try:
             from .brain import Planner
             from .brain.freshness import PROMPT_LINE
+            from .brain.speculative import SpeculativePrefetch
             self.planner = Planner(self)
+            self.speculative = SpeculativePrefetch(self.tools.run)
             self.system_extra.append(PROMPT_LINE)
         except Exception:                                            # noqa: BLE001
             log.exception("planner unavailable")
             self.planner = None
+            self.speculative = None
 
-        self.player = Player(resolve_device(self.cfg.get("AUDIO_OUTPUT_DEVICE"), kind="output"))
+        self.player = Player(resolve_device(self.cfg.get("AUDIO_OUTPUT_DEVICE"), kind="output"),
+                             preroll_ms=self.cfg.num("TTS_PREROLL_MS", 650))
         self.player.gain = max(0.5, min(6.0, self.cfg.num("PLAYBACK_GAIN", self.player.gain)))
         self.player.on_drained = lambda: self.loop.call_soon_threadsafe(self._on_drained)
         from .audio import mic_channel
         self.mic = Microphone(lambda f: self.loop.call_soon_threadsafe(self._on_frame, f),
                               resolve_device(self.cfg.get("AUDIO_INPUT_DEVICE")),
-                              channel=mic_channel(self.cfg.get("AUDIO_INPUT_DEVICE"), self.cfg.get("MIC_CHANNEL", "mix")))
-        self.voice_ok = self.mic.available and self.stt is not None
+                              channel=mic_channel(self.cfg.get("AUDIO_INPUT_DEVICE"), self.cfg.get("MIC_CHANNEL", "auto")))
+        # STT_PROVIDER=nemotron: no batch recogniser; the Pipecat listener's streaming Nemotron is the only one.
+        self.streaming_only = (self.cfg.get("STT_PROVIDER", "auto").lower() == "nemotron"
+                               and self.cfg.get("VOICE_PIPELINE", "legacy").lower() == "pipecat"
+                               and self.cfg.nemotron() is not None)
+        self.voice_ok = self.mic.available and (self.stt is not None or self.streaming_only)
         if self.cfg.get("VOICE_PIPELINE", "legacy").lower() == "pipecat":
             await self._start_room()
             await self._start_sessions()
@@ -239,7 +268,7 @@ class Engine:
 
         self.emit("providers", {
             "llm": f"{self.llm.label} · {self.llm.model}" if self.llm else "No LLM key",
-            "stt": self.stt.label if self.stt else "—", "tts": self.tts.label if self.tts else "—",
+            "stt": self.stt.label if self.stt else ("Nemotron (streaming)" if self.listener else "—"), "tts": self.tts.label if self.tts else "—",
             "maps": self.maps.label, "search": self.search.label,
             "mic": self.mic.available, "speaker": self.player.available, "voice": self.voice_ok,
             "handsfree": self.handsfree, "sim": self.sim})
@@ -256,7 +285,7 @@ class Engine:
             self.emit("toast", "Add an LLM key to .env to talk to the assistant")
         elif not self.mic.available:
             self.emit("toast", "Microphone unavailable — use the keyboard")
-        elif not self.stt:
+        elif not self.stt and not self.listener:
             self.emit("toast", "Add a speech-to-text key (Deepgram, OpenAI or Groq) for voice")
         self._set_state("idle", "")
         asyncio.create_task(self._ambient())
@@ -274,6 +303,8 @@ class Engine:
     async def stop(self) -> None:
         if self._filler_warm is not None:
             self._filler_warm.cancel()
+        if self.supervisor is not None:
+            await self.supervisor.stop()
         await self._cancel_turn()
         for closer in reversed(self.closers):
             try:
@@ -308,6 +339,7 @@ class Engine:
                 log.exception("event tap failed")
 
     def _span_begin(self, mark: str | None = "speech_end") -> None:
+        self._turn_seq += 1
         self._spans = self._tel_call("turn") if not self._tel_failed else None
         if mark:
             self._mark(mark)
@@ -326,19 +358,32 @@ class Engine:
     async def _timed_tool(self, name: str, args: dict):
         """One tool call through the toolbox with its duration (and failure) reported to telemetry."""
         t = time.monotonic()
-        watch = self.filler.watch(name, said=self._turn_said, speak=self._speak_filler)
-        try:
-            out = await self.tools.run(name, args)
-        except Exception as e:                                       # noqa: BLE001
-            self._tel_call("tool", name, args, None, time.monotonic() - t, error=str(e)[:200])
-            raise
-        finally:
-            if watch is not None:
-                watch.cancel()
-        res = out[0] if isinstance(out, tuple) else out
-        err = res.get("error") if isinstance(res, dict) else None
-        self._tel_call("tool", name, args, res, time.monotonic() - t, error=str(err)[:200] if err else None)
-        return out
+        guard = self.guard
+        with genai.span_tool(name, tool_class(name)) as span:
+            if guard is not None:
+                allowed, why = guard.check(name)
+                if not allowed:
+                    span.policy("deny", why)
+                    res = {"error": "blocked", "reason": why}
+                    self._tel_call("tool", name, args, res, 0.0, error="blocked")
+                    return res, None, None
+            span.policy("allow")
+            watch = self.filler.watch(name, said=self._turn_said, speak=self._speak_filler)
+            try:
+                spec = getattr(self, "speculative", None)
+                out = await spec.consume(name, args) if spec is not None else None
+                if out is None:
+                    out = await self.tools.run(name, args)
+            except Exception as e:                                   # noqa: BLE001
+                self._tel_call("tool", name, args, None, time.monotonic() - t, error=str(e)[:200])
+                raise
+            finally:
+                if watch is not None:
+                    watch.cancel()
+            res = out[0] if isinstance(out, tuple) else out
+            err = res.get("error") if isinstance(res, dict) else None
+            self._tel_call("tool", name, args, res, time.monotonic() - t, error=str(err)[:200] if err else None)
+            return out
 
     def _turn_said(self) -> bool:
         """Whether anything of this turn has been spoken, or queued for speech, so a filler would talk over it."""
@@ -397,14 +442,84 @@ class Engine:
         self._mark("tools_done", replace=True)
         return out
 
-    def _set_state(self, s: str, caption: str | None = None) -> None:
-        self.state = s
+    def session_id(self) -> str:
+        """The id turn events carry: the tracing session while tracing is on, else the memory session."""
+        sid = otel.session_id()
+        if sid:
+            return sid
+        session = getattr(getattr(self, "memory", None), "session", None)
+        return str(getattr(session, "id", "") or "")
+
+    def turn_id(self) -> str:
+        return str(getattr(getattr(self, "_spans", None), "turn_id", None) or self._turn_seq)
+
+    def _set_state(self, s: str, caption: str | None = None, reason: str = "") -> None:
+        prev, self.state = self.state, s
         if caption is not None:
             self.emit("caption", caption)
         self.emit("state", s)
+        if s != prev:
+            try:
+                self._publish_turn_state(prev, s, reason or self._pending_reason)
+            except Exception:                                        # noqa: BLE001
+                log.debug("turn.state not published", exc_info=True)
+            self._pending_reason = ""
         if s == "idle":
             self._remote_turn = False
             self.emit("level", 0.0)
+
+    def _publish_turn_state(self, prev: str, state: str, reason: str) -> None:
+        data = {"session_id": self.session_id(), "turn_id": self.turn_id(), "state": state, "prev": prev,
+                "reason": reason}
+        bus = getattr(self, "events", None)
+        if bus is not None:
+            bus.publish("turn.state", data)
+        otel.span_event("nova.turn.state", data)
+
+    # ── offline degradation ──────────────────────────────────────
+    def llm_failed(self, error: BaseException) -> None:
+        """A model call failed: a connection error (or an unexplained failure while the network is down) makes
+        Nova say the offline line, at most once per ``OFFLINE_REPEAT_S``. Car commands stay with the rules."""
+        if is_connection_error(error):
+            self.offline_line(error)
+        elif is_ambiguous_failure(error) and getattr(self, "http", None) is not None and self.loop is not None:
+            asyncio.ensure_future(self._probe_offline(error))
+
+    async def _probe_offline(self, error: BaseException) -> None:
+        from .guard.egress import online
+        try:
+            if not await online(self.http):
+                self.offline_line(error)
+        except Exception:                                            # noqa: BLE001
+            log.debug("connectivity probe failed", exc_info=True)
+
+    def offline_line(self, error: BaseException | None = None) -> None:
+        now = self._offline_clock()
+        if self._offline_at is not None and now - self._offline_at < OFFLINE_REPEAT_S:
+            return
+        self._offline_at = now
+        self._pending_reason = "degraded_offline"
+        bus = getattr(self, "events", None)
+        if bus is not None:
+            bus.publish("runtime.health", {"child": "llm", "state": "down", "restarts": 0,
+                                           "error": type(error).__name__ if error is not None else ""})
+        # a fresh context: the line is out-of-turn speech even when the failure surfaced inside a turn
+        task = asyncio.get_running_loop().create_task(self._say_offline(), context=contextvars.Context())
+        self._oot_tasks.add(task)
+        task.add_done_callback(self._oot_tasks.discard)
+
+    async def _say_offline(self) -> None:
+        deadline = time.monotonic() + 10.0
+        while self._turn is not None and not self._turn.done() and time.monotonic() < deadline:
+            await asyncio.sleep(0.05)
+        with self.claim_voice() as free:
+            if not free:
+                self._offline_at = None                              # not spoken: the next failure may speak it
+                return
+            q: asyncio.Queue = asyncio.Queue()
+            q.put_nowait(OFFLINE_LINE)
+            q.put_nowait(None)
+            await self._speak_loop(q)
 
     # ── Pipecat listening pipeline ───────────────────────────────
     async def _start_listener(self) -> None:
@@ -422,9 +537,17 @@ class Engine:
         from .providers.stt_parakeet import ParakeetSTT
         stt = getattr(self, "stt", None)
         local = stt if isinstance(stt, ParakeetSTT) else None
+        orch = getattr(self, "orchestrator", None)
+        on_tyto = orch.events.publish_tyto if orch is not None else None
         listener = build_listener(self.cfg, self, fallback=local.transcribe_sync if local else None,
-                                  on_failure=self._listener_failed, on_turn_audio=self._setup_speaker_tag())
+                                  on_failure=self._listener_failed, on_turn_audio=self._setup_speaker_tag(),
+                                  on_tyto_window=on_tyto)
         if listener is None or not await listener.start():
+            if getattr(self, "streaming_only", False):              # nothing to fall back to
+                self.voice_ok = False
+                log.error("Pipecat listener unavailable and no other recogniser; voice is off")
+                self.emit("toast", "Streaming speech recognition unavailable; use the keyboard")
+                return
             log.error("Pipecat listener unavailable; listening stays on the legacy path")
             self.emit("toast", "Streaming speech recognition unavailable; using the standard listener")
             return
@@ -443,7 +566,13 @@ class Engine:
                                          driver_min=self.cfg.num("SPEAKER_TAG_DRIVER_MIN", 0.5),
                                          passenger_max=self.cfg.num("SPEAKER_TAG_PASSENGER_MAX", 0.3))
         tagger = self.speaker
-        return lambda pcm: asyncio.ensure_future(tagger.score(pcm))
+
+        def _on_turn_audio(pcm: bytes):
+            task = asyncio.ensure_future(tagger.score(pcm))
+            self._speaker_task = task
+            return task
+
+        return _on_turn_audio
 
     def _listener_failed(self, listener) -> None:
         """The pipeline stopped processing audio: hand listening back to the legacy path."""
@@ -452,9 +581,14 @@ class Engine:
         self.listener = None
         if listener.stop in self.closers:
             self.closers.remove(listener.stop)
+        asyncio.ensure_future(listener.stop())
+        if getattr(self, "streaming_only", False):                   # no legacy recogniser to use
+            self.voice_ok = False
+            log.error("Pipecat listener failed and there is no other recogniser; voice is off")
+            self.emit("toast", "Streaming speech recognition stopped; use the keyboard")
+            return
         log.error("Pipecat listener failed; listening is back on the legacy path")
         self.emit("toast", "Streaming speech recognition stopped; using the standard listener")
-        asyncio.ensure_future(listener.stop())
         self.voice_dropped()
 
     # ── LiveKit room ─────────────────────────────────────────────
@@ -534,7 +668,17 @@ class Engine:
             log.info("LLM_PIPELINE=pipecat: simulation mode has no provider; the engine loop answers")
             return None
         from .pipeline.brain import make_brain
-        return make_brain(self)
+        brain = make_brain(self)
+        if brain is not None:
+            service, hook = brain.llm, brain.llm.on_error
+
+            def failed(error: BaseException) -> None:
+                if hook is not None:
+                    hook(error)
+                self.llm_failed(error)
+            service.on_error = failed
+            service.health_bus = getattr(self, "events", None)
+        return brain
 
     def _speech_end_stamp(self) -> float | None:
         bridge = getattr(self.listener, "bridge", None)
@@ -596,7 +740,11 @@ class Engine:
             if self._level_tick % 2 == 0:
                 self.emit("level", frame_level(frame))
             if not self._heard_speech and time.monotonic() - self._listen_armed_at > 7.0:
-                self._abort_listen("")
+                if getattr(self.listener, "has_tap_audio", lambda: False)():
+                    self._heard_speech = True
+                    self.listener.end_utterance()
+                else:
+                    self._abort_listen("")
         playback_db = self.player.level_db if self.player.playing else None
         for pcm in chunks:
             self.listener.push_pcm(pcm, playback_db)
@@ -605,8 +753,37 @@ class Engine:
             self._utterance_cut = True
             self.listener.end_utterance()
 
+    def _elicitation_open(self) -> bool:
+        """True while a confirmation gate or HITL elicitation prompt is awaiting the driver's voice/tap reply."""
+        broker = getattr(getattr(self, "orchestrator", None), "broker", None)
+        if broker is not None and getattr(broker, "is_pending", False):
+            return True
+        gate = getattr(self, "google_gate", None)
+        if gate is None:
+            return False
+        if getattr(gate, "is_pending", False):
+            return True
+        pending = getattr(gate, "_pending", None)
+        return pending is not None and not pending.done()
+
+    def _resolve_elicitation_voice(self, text: str) -> bool:
+        """Try resolving an active elicitation or Google gate synchronously from spoken text."""
+        broker = getattr(getattr(self, "orchestrator", None), "broker", None)
+        if broker is not None:
+            fn = getattr(broker, "try_resolve_voice", None)
+            if callable(fn) and fn(text):
+                return True
+        gate = getattr(self, "google_gate", None)
+        if gate is not None:
+            fn = getattr(gate, "try_resolve_voice", None)
+            if callable(fn) and fn(text):
+                return True
+        return False
+
     def accepting_turns(self) -> bool:
         """Whether speech now could start a turn: mirrors what the bridge does with a speech start."""
+        if self._elicitation_open():
+            return self.voice_ok
         if self.state == "listening":
             return True
         if self.state == "idle":
@@ -635,12 +812,18 @@ class Engine:
         """Speech ended; recognition is still finishing."""
         if self.state != "listening":
             return
+        self._turn_was_tap = bool(self._from_tap)
         self._from_tap = False
         self._span_begin()
         self._set_state("thinking", "Thinking")
 
     def voice_barge_in(self, remote: bool = False) -> None:
         self._user_activity("you spoke")
+        if self._elicitation_open():
+            player = getattr(self, "player", None)
+            if player is not None and player.playing:
+                player.flush()
+            return
         if self._hold_reply(remote):
             return
         log.info("barge-in")
@@ -735,6 +918,13 @@ class Engine:
         if hold.timer is not None:
             hold.timer.cancel()
             hold.timer = None
+        if self._elicitation_open() and self._resolve_elicitation_voice(text):
+            self._barge = None
+            player = getattr(self, "player", None)
+            if player is not None and player.playing:
+                player.flush()
+            self.emit("user", {"text": text, "partial": False})
+            return True
         if is_false_interruption(text, audio_s):
             self._barge_resume(f"false interruption {text.strip()!r}")
         else:
@@ -785,11 +975,22 @@ class Engine:
         return out if ok else None
 
     def voice_respond(self, text: str) -> bool:
-        """True when ``text`` started a turn."""
+        """True when ``text`` started a turn or resolved an open confirmation gate."""
+        if self._elicitation_open():
+            if self._resolve_elicitation_voice(text):
+                self._from_tap = False
+                self.emit("user", {"text": text, "partial": False})
+                if self._turn is None or self._turn.done():
+                    self._set_state("idle", "")
+                return True
+            if self._turn is not None and not self._turn.done():
+                return False
         if self.state == "listening":
             self.voice_stopped()
         if self.state != "thinking" or (self._turn is not None and not self._turn.done()):
             return False                                             # typed or cancelled meanwhile
+        self._turn_was_tap = self._turn_was_tap or bool(self._from_tap)
+        self._from_tap = False
         self._mark("stt_done")
         self.emit("user", {"text": text, "partial": False})
         self._turn = asyncio.create_task(self._respond(text))
@@ -843,6 +1044,14 @@ class Engine:
             hold = self._barge
             if hold is not None:
                 self._hold_frame(hold, chunks, ev)
+            elif ev == "start" and self._elicitation_open() and self.voice_ok:
+                self._user_activity("you spoke")
+                onset = getattr(self.vad, "last_onset_t", 0.0)
+                player = getattr(self, "player", None)
+                if player is not None and player.playing:
+                    player.flush()
+                self._barge = hold = BargeHold(self._remote_turn, onset)
+                self._open_hold_session(hold)
             elif ev == "start" and self.barge_in and self.voice_ok:
                 self._user_activity("you spoke")
                 onset = getattr(self.vad, "last_onset_t", 0.0)
@@ -893,8 +1102,12 @@ class Engine:
 
     # ── listening ────────────────────────────────────────────────
     def _begin_listen(self, heard: bool, onset_t: float = 0.0) -> None:
+        stale, self._listen_session = self._listen_session, None
+        if stale is not None:
+            asyncio.ensure_future(stale.cancel())
         self._clean_failed = False
         self._from_tap = not heard
+        self._turn_was_tap = not heard
         self._utterance_cut = False
         self._set_state("listening", "Listening")
         self.emit("user", {"text": "", "partial": True})
@@ -905,7 +1118,16 @@ class Engine:
         async def partial(text: str) -> None:
             if self.state == "listening":
                 self.emit("user", {"text": text, "partial": True})
+                spec = getattr(self, "speculative", None)
+                if spec is not None:
+                    spec.on_partial(text)
         if self.listener is not None or self._remote_turn:
+            if self.listener is not None and not heard:
+                begin = getattr(self.listener, "begin_tap_listen", None)
+                if callable(begin):
+                    begin()
+            return
+        if getattr(self, "stt", None) is None:      # streaming-only, listener not up yet: nothing to listen with
             return
         self._listen_session = self.stt.session(partial)
         if onset_t > 0.0:
@@ -936,6 +1158,10 @@ class Engine:
     def _abort_listen(self, toast: str) -> None:
         self._wake_needed = None
         self._from_tap = False
+        if self.listener is not None:
+            cancel = getattr(self.listener, "cancel_tap_listen", None)
+            if callable(cancel):
+                cancel()
         s, self._listen_session = self._listen_session, None
         if s:
             asyncio.ensure_future(s.cancel())
@@ -1025,25 +1251,80 @@ class Engine:
                     self.listener.end_utterance()
                 else:
                     self._end_listen()
+            elif self.listener is not None and getattr(self.listener, "has_tap_audio", lambda: False)():
+                self._heard_speech = True
+                self.listener.end_utterance()
             else:
                 self._abort_listen("")
         else:
-            asyncio.ensure_future(self._interrupt_to_idle())
+            asyncio.ensure_future(self._interrupt_to_idle(only_if_busy=True))
+
+    def listen_now(self) -> None:
+        """Start listening for the driver now, stopping any reply in progress. Never ends a listen already open."""
+        self._user_activity("you tapped")
+        st = self.state
+        if st == "listening":
+            return
+        if st == "idle":
+            if not self.voice_ok:
+                self.emit("keyboard", True)
+                return
+            self._begin_listen(heard=False)
+            return
+        asyncio.ensure_future(self._listen_after_cancel())
+
+    async def _listen_after_cancel(self) -> None:
+        async with self._ctl_lock:
+            if self.state == "listening":
+                return
+            if self.state != "idle":
+                await self._cancel_turn()
+            if self.voice_ok:
+                self._begin_listen(heard=False)
+            else:
+                self._set_state("idle", "")
+                self.emit("keyboard", True)
+
+    @contextlib.contextmanager
+    def claim_voice(self):
+        """Out-of-turn speech takes the voice only from idle. Yields False when the engine is busy.
+        On exit the state returns to idle only if it is still the speaking state this claim set."""
+        if self.state != "idle":
+            yield False
+            return
+        task = asyncio.current_task()
+        if task is not None:
+            self._oot_tasks.add(task)
+        self._set_state("speaking", "")
+        try:
+            yield True
+        finally:
+            if task is not None:
+                self._oot_tasks.discard(task)
+            if self.state == "speaking":
+                self._set_state("idle", "")
 
     def submit_text(self, text: str) -> None:
         text = text.strip()
         if not text:
             return
         self._user_activity("you typed")
+        if self._elicitation_open() and self._resolve_elicitation_voice(text):
+            self.emit("user", {"text": text, "partial": False})
+            if self._turn is None or self._turn.done():
+                self._set_state("idle", "")
+            return
 
         async def go():
-            await self._cancel_turn()
-            if self._listen_session or (self.listener is not None and self.state == "listening"):
-                self._abort_listen("")
-            self._span_begin()
-            self.emit("user", {"text": text, "partial": False})
-            self._set_state("thinking", "Thinking")
-            self._turn = asyncio.current_task()
+            async with self._ctl_lock:
+                await self._cancel_turn()
+                if self._listen_session or (self.listener is not None and self.state == "listening"):
+                    self._abort_listen("")
+                self._span_begin()
+                self.emit("user", {"text": text, "partial": False})
+                self._set_state("thinking", "Thinking")
+                self._turn = asyncio.current_task()
+                self._turn_was_tap = True
             await self._respond(text)
         asyncio.ensure_future(go())
 
@@ -1088,11 +1369,12 @@ class Engine:
         if self.pipe_speaker is not None:
             await self.pipe_speaker.interrupt()
         self.emit("lips_stop", None)
-        for t in (self._speaker, self._turn):
-            if t and not t.done() and t is not asyncio.current_task():
+        running = [t for t in (self._speaker, self._turn, *getattr(self, "_oot_tasks", ())) if t]
+        for t in running:
+            if not t.done() and t is not asyncio.current_task():
                 t.cancel()
-        for t in (self._speaker, self._turn):
-            if t and not t.done() and t is not asyncio.current_task():
+        for t in running:
+            if not t.done() and t is not asyncio.current_task():
                 try:
                     await t
                 except (asyncio.CancelledError, Exception):          # noqa: BLE001
@@ -1133,14 +1415,20 @@ class Engine:
         self._turn = asyncio.create_task(self._respond(text))
 
     async def _barge_in(self, onset_t: float = 0.0) -> None:
-        if self.state not in ("thinking", "speaking"):
-            return
-        await self._cancel_turn()
-        self._begin_listen(heard=True, onset_t=onset_t)
+        async with self._ctl_lock:
+            if self.state not in ("thinking", "speaking"):
+                return
+            self._pending_reason = "interrupted"
+            await self._cancel_turn()
+            self._begin_listen(heard=True, onset_t=onset_t)
 
-    async def _interrupt_to_idle(self) -> None:
-        await self._cancel_turn()
-        self._set_state("idle", "")
+    async def _interrupt_to_idle(self, only_if_busy: bool = False) -> None:
+        async with self._ctl_lock:
+            if only_if_busy and self.state not in ("thinking", "speaking"):
+                return
+            self._pending_reason = "interrupted"
+            await self._cancel_turn()
+            self._set_state("idle", "")
 
     # ── reasoning + speech ───────────────────────────────────────
     def _route_line(self) -> str:
@@ -1204,10 +1492,38 @@ class Engine:
             + (("\n" + hint) if hint else ""))}
 
     async def _respond(self, user_text: str) -> None:
+        was_tap = bool(self._turn_was_tap)
+        self._turn_was_tap = False
+        if not was_tap and self.cfg.flag("SPEAKER_GATE", False) and self.speaker is not None:
+            task, self._speaker_task = self._speaker_task, None
+            if task is not None and not task.done():
+                try:
+                    await asyncio.wait_for(asyncio.shield(task), 0.35)
+                except Exception:                                    # noqa: BLE001
+                    pass
+            try:
+                from .frontend.plugin import elicitation_open
+                elicit = elicitation_open(self)
+            except Exception:                                        # noqa: BLE001
+                elicit = False
+            score = getattr(self.speaker, "last_score", None)
+            min_score = self.cfg.num("SPEAKER_GATE_MIN_SCORE", 0.0)
+            rejected = score is not None and (
+                (min_score > 0.0 and score < min_score)
+                or (min_score <= 0.0 and self.speaker.tag == "passenger")
+            )
+            if not elicit and rejected:
+                log.info("speaker_gate: dropped non-driver handsfree utterance score=%.2f tag=%s",
+                         score, self.speaker.tag)
+                self.emit("user", {"text": "", "partial": False})
+                self._set_state("idle", "")
+                return
         if await self._intercept(user_text):
             if self.state in ("thinking", "speaking", "listening"):
                 self._set_state("idle", "")
             return
+        if self.guard is not None:
+            self.guard.begin_turn()
         self.messages.append({"role": "user", "content": user_text})
         self.messages = self.messages[-(self.HISTORY * 4 if self.memory else self.HISTORY):]
         while self.messages and self.messages[0]["role"] == "tool":       # never start on orphan tool msgs
@@ -1219,6 +1535,7 @@ class Engine:
             self._set_state("idle", "")
             return
         self.filler.begin()
+        self._llm_exc = None
         self._said_text = False
         if self._spans is None:
             self._span_begin()
@@ -1229,7 +1546,7 @@ class Engine:
             planned = await self._plan_turn(user_text)
             plan, needs = planned
             log.info("brain_path=pipecat reason=%s", "tool" if needs else "chat")
-            self.brain.sync_tools()
+            self.brain.sync_tools(user_text)
             await self.brain.run(turn_idx, card_before, spans, plan, needs, user_text)
             return
         self._spoken = ""
@@ -1292,8 +1609,10 @@ class Engine:
                 budget = self.cfg.num("TURN_BUDGET_S", 6)
                 llm_t0, llm_first, usage = time.monotonic(), None, None
                 try:
+                    orch = getattr(self, "orchestrator", None)
+                    turn_schemas = orch.select_tools(self.tools.schemas, user_text) if orch is not None else self.tools.schemas
                     async with asyncio.timeout(max(0.0, budget - (time.monotonic() - t0)) if compound else None):
-                        async for ev in self.llm.stream([self._system(hint)] + self.messages, self.tools.schemas):
+                        async for ev in self.llm.stream([self._system(hint)] + self.messages, turn_schemas):
                             if ev[0] in ("text", "tool_calls"):
                                 self._mark("first_token")
                                 if llm_first is None:
@@ -1315,6 +1634,9 @@ class Engine:
                     merged = True
                     await self._speak_merge(outcomes, subjects)
                     break
+                except Exception as llm_err:                         # noqa: BLE001
+                    self._llm_exc = llm_err                          # raised by the model call, not by a tool
+                    raise
                 finally:
                     self._record_llm(usage, llm_first, time.monotonic() - llm_t0)
                 if nudged and NUDGE in hint:
@@ -1402,6 +1724,8 @@ class Engine:
             raise
         except Exception as e:                                       # noqa: BLE001
             log.exception("turn failed")
+            if e is self._llm_exc:
+                self.llm_failed(e)
             if self._speaker and not self._speaker.done():
                 self._speaker.cancel()
             self.emit("toast", f"{type(e).__name__}: {str(e)[:120]}")

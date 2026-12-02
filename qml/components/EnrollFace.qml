@@ -8,6 +8,25 @@ Item {
     readonly property string stage: root.face.stage || ""
     readonly property bool busy: !!root.face.busy
     property string editing: ""
+    property int intervalMin: 10
+
+    function agree() {
+        assistant.actionTriggered("driver_consent", ({ "kind": "face", "value": true }))
+    }
+
+    function enroll(name) {
+        if (!root.consent)
+            return
+        assistant.actionTriggered("driver_face_start", ({ "name": String(name || "") }))
+    }
+
+    function pickInterval(minutes) {
+        var n = minutes | 0
+        if (n !== 5 && n !== 10 && n !== 15)
+            return
+        root.intervalMin = n
+        assistant.actionTriggered("presence_interval", ({ "minutes": n }))
+    }
 
     Flickable {
         anchors.fill: parent
@@ -20,7 +39,22 @@ Item {
             id: col
             width: parent.width
             spacing: 16
-            Text { text: "Face ID"; color: Theme.text; font.family: Theme.family; font.pixelSize: Theme.fsLead }
+            Row {
+                spacing: 12
+                FaceGlyph {
+                    size: 40
+                    scanning: root.busy
+                    anchors.verticalCenter: parent.verticalCenter
+                }
+                Text {
+                    text: "Face ID"
+                    textFormat: Text.PlainText
+                    color: Theme.text
+                    font.family: Theme.family
+                    font.pixelSize: Theme.fsLead
+                    anchors.verticalCenter: parent.verticalCenter
+                }
+            }
             Text {
                 width: parent.width
                 wrapMode: Text.WordWrap
@@ -139,11 +173,77 @@ Item {
                 }
             }
 
-            DriverToggle {
+            Column {
+                visible: !root.consent
                 width: parent.width
-                text: "I agree to Nova using the face camera to enroll and recognise me. The template stays on the camera."
-                checked: root.consent
-                onToggled: (value) => assistant.actionTriggered("driver_consent", ({ "kind": "face", "value": value }))
+                spacing: 10
+                Text {
+                    objectName: "consentStored"
+                    width: parent.width
+                    wrapMode: Text.WordWrap
+                    textFormat: Text.PlainText
+                    text: "Stored: a face template, on the F455 only."
+                    color: Theme.text
+                    font.family: Theme.family
+                    font.pixelSize: Theme.fsBody
+                }
+                Text {
+                    objectName: "consentPurpose"
+                    width: parent.width
+                    wrapMode: Text.WordWrap
+                    textFormat: Text.PlainText
+                    text: "Used for: sign-in, payments, and presence."
+                    color: Theme.text
+                    font.family: Theme.family
+                    font.pixelSize: Theme.fsBody
+                }
+                Text {
+                    objectName: "consentRetention"
+                    width: parent.width
+                    wrapMode: Text.WordWrap
+                    textFormat: Text.PlainText
+                    text: "Kept until the profile is deleted, or for 1 year unused."
+                    color: Theme.text
+                    font.family: Theme.family
+                    font.pixelSize: Theme.fsBody
+                }
+                Text {
+                    objectName: "consentDelete"
+                    width: parent.width
+                    wrapMode: Text.WordWrap
+                    textFormat: Text.PlainText
+                    text: "Delete: remove the profile on this page. The template goes with it."
+                    color: Theme.text
+                    font.family: Theme.family
+                    font.pixelSize: Theme.fsBody
+                }
+                PillButton {
+                    objectName: "consentAgree"
+                    text: "I agree"
+                    primary: true
+                    onClicked: root.agree()
+                }
+            }
+            Text {
+                width: parent.width
+                textFormat: Text.PlainText
+                text: "Presence re-check"
+                color: Theme.textDim
+                font.family: Theme.family
+                font.pixelSize: Theme.fsCaption
+            }
+            Row {
+                spacing: 12
+                Repeater {
+                    model: [5, 10, 15]
+                    PillButton {
+                        required property int modelData
+                        objectName: "intervalBtn_" + modelData
+                        text: modelData + " min"
+                        primary: root.intervalMin === modelData
+                        onClicked: root.pickInterval(modelData)
+                    }
+                }
             }
             Row {
                 spacing: 14
@@ -160,7 +260,7 @@ Item {
                     primary: true
                     enabled: root.consent && !root.busy && !root.face.degraded && !root.face.full && newName.text.trim() !== ""
                     opacity: enabled ? 1 : 0.4
-                    onClicked: assistant.actionTriggered("driver_face_start", ({ "name": newName.text }))
+                    onClicked: root.enroll(newName.text)
                 }
             }
         }
@@ -174,6 +274,13 @@ Item {
             anchors.centerIn: parent
             spacing: 18
             width: 320
+            FaceGlyph {
+                width: 72
+                height: 72
+                size: 72
+                scanning: true
+                anchors.horizontalCenter: parent.horizontalCenter
+            }
             Item {
                 width: 280; height: 280
                 anchors.horizontalCenter: parent.horizontalCenter

@@ -1,0 +1,160 @@
+"""Tests for HailoVlm lazy loading, idle unload, question allowlist, redaction, and tool wiring."""
+from __future__ import annotations
+
+import asyncio
+from types import SimpleNamespace
+
+import numpy as np
+import pytest
+
+from cabin.events import EventBus
+from cabin.guard.classes import tool_class
+from cabin.vision import plugin as vision_plugin
+from cabin.vision.vlm import MAX_ANSWER_CHARS, HailoVlm, resolve_vlm_hef
+
+
+class _FakeWorker:
+    def __init__(self, reply: str = "yes<|im_end|>") -> None:
+        self.shape = (64, 64, 3)
+        self.dtype = "uint8"
+        self.reply = reply
+        self.calls: list[tuple[list, int]] = []
+        self.closed = False
+
+    def generate(self, prompt, frames, max_tokens: int, timeout_s: float = 30.0) -> str:
+        self.calls.append((prompt, len(frames)))
+        return self.reply
+
+    def close(self) -> None:
+        self.closed = True
+
+
+def _frame() -> np.ndarray:
+    return np.zeros((48, 64, 3), dtype=np.uint8)
+
+
+def test_vlm_rejects_unknown_question():
+    spawned: list[bool] = []
+
+    def factory(_path):
+        spawned.append(True)
+        return _FakeWorker()
+
+    vlm = HailoVlm(hef="fake.hef", worker_factory=factory)
+    with pytest.raises(ValueError):
+        asyncio.run(vlm.ask(_frame(), "hack_the_car"))
+    assert spawned == []
+
+
+def test_vlm_free_text_only_when_parked():
+    speed = [5.0]
+    vlm = HailoVlm(hef="fake.hef", speed_kmh=lambda: speed[0], worker_factory=lambda _p: _FakeWorker("clear"))
+    with pytest.raises(ValueError):
+        asyncio.run(vlm.ask(_frame(), "free", free_text="What is on the seat?"))
+
+    speed[0] = 0.0
+    ans = asyncio.run(vlm.ask(_frame(), "free", free_text="What is on the seat?"))
+    assert ans == "clear"
+    asyncio.run(vlm.close())
+
+
+def test_vlm_answer_redacted_and_capped():
+    long_pii = "Email driver@example.com or call +1 555-234-5678 " + ("x" * 120) + "<|im_end|>"
+    bus = EventBus()
+    vlm = HailoVlm(hef="fake.hef", bus=bus, worker_factory=lambda _p: _FakeWorker(long_pii))
+
+    out = asyncio.run(vlm.ask(_frame(), "seat_items"))
+    assert "driver@example.com" not in out
+    assert "555-234-5678" not in out
+    assert "<EMAIL_1>" in out
+    assert "<PHONE_1>" in out
+    assert len(out) <= MAX_ANSWER_CHARS
+    assert bus.last("vlm.answer").data == {"question_id": "seat_items", "label": out}
+    asyncio.run(vlm.close())
+
+
+def test_vlm_lazy_load_and_idle_unload():
+    workers: list[_FakeWorker] = []
+
+    def factory(_path):
+        w = _FakeWorker("no")
+        workers.append(w)
+        return w
+
+    async def go():
+        vlm = HailoVlm(hef="fake.hef", idle_s=0.05, worker_factory=factory)
+        assert not vlm.loaded and workers == []
+        out = await vlm.ask(_frame(), "rear_occupied")
+        assert out == "no" and vlm.loaded and len(workers) == 1
+        await asyncio.sleep(0.15)
+        assert not vlm.loaded and workers[0].closed
+        # Second ask spawns a fresh worker lazily
+        await vlm.ask(_frame(), "driver_holding")
+        assert vlm.loaded and len(workers) == 2
+        await vlm.close()
+        assert not vlm.loaded and workers[1].closed
+
+    asyncio.run(go())
+
+
+def test_vlm_hef_fallback_to_qwen2_vl(tmp_path, monkeypatch):
+    genai = tmp_path / "genai"
+    genai.mkdir()
+    q2 = genai / "Qwen2-VL-2B-Instruct.hef"
+    q2.write_bytes(b"q2")
+    monkeypatch.setenv("HAILO_MODELS_DIR", str(tmp_path))
+
+    assert resolve_vlm_hef("qwen3-vl") == q2
+    q3 = genai / "Qwen3-VL-2B-Instruct.hef"
+    q3.write_bytes(b"q3")
+    assert resolve_vlm_hef("qwen3-vl") == q3
+    assert resolve_vlm_hef("qwen2-vl") == q2
+
+
+def test_vlm_tool_is_t0_and_handles_missing_camera(monkeypatch):
+    assert tool_class("cabin_scene_ask") == "T0"
+
+    registered = {}
+
+    class _Tools:
+        def extend(self, schemas, handlers, status=None):
+            registered["schemas"] = schemas
+            registered.update(handlers)
+
+    class _Cam:
+        ok = True
+
+        def start(self):
+            pass
+
+        def stop(self):
+            self.ok = False
+
+        def latest(self):
+            return None
+
+    class _Supervisor:
+        def add(self, name, fn, restart="transient"):
+            registered["sup"] = name
+
+    class _Tracker:
+        ok = False
+
+        async def stop(self):
+            pass
+
+    monkeypatch.setattr(vision_plugin, "Camera", _Cam)
+    monkeypatch.setattr(vision_plugin, "HailoFaceTracker", _Tracker)
+    eng = SimpleNamespace(
+        cfg=SimpleNamespace(get=lambda _k, d="": d),
+        events=EventBus(),
+        supervisor=_Supervisor(),
+        tools=_Tools(),
+        closers=[],
+        vehicle=SimpleNamespace(speed_mps=0.0),
+    )
+    vision_plugin.install(eng)
+    assert "cabin_scene_ask" in registered and registered["sup"] == "dms"
+    res, _, _ = asyncio.run(registered["cabin_scene_ask"]("rear_occupied"))
+    assert "error" in res
+    asyncio.run(eng.closers[0]())

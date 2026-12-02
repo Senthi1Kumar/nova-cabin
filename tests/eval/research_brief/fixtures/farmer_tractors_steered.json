@@ -1,0 +1,272 @@
+{
+ "plan": {
+  "purpose": "buying_decision",
+  "audience_note": "A farmer in Tamil Nadu comparing small tractors and subsidies.",
+  "subtopics": [
+   {
+    "title": "Small tractor models",
+    "queries": [
+     "Small tractor models Tamil Nadu"
+    ]
+   },
+   {
+    "title": "Price ranges",
+    "queries": [
+     "Price ranges Tamil Nadu"
+    ]
+   },
+   {
+    "title": "Tamil Nadu subsidy schemes",
+    "queries": [
+     "Tamil Nadu subsidy schemes Tamil Nadu"
+    ]
+   },
+   {
+    "title": "Loans and financing",
+    "queries": [
+     "Loans and financing Tamil Nadu"
+    ]
+   }
+  ]
+ },
+ "search": {
+  "Small tractor models Tamil Nadu": [
+   {
+    "url": "https://www.mahindratractors.com/jivo",
+    "title": "Mahindra",
+    "snippet": "Mahindra Jivo and Kubota MU4501 are common small tractors under 30 horsepower.",
+    "date": ""
+   },
+   {
+    "url": "https://www.tractorjunction.com/mini-tractors",
+    "title": "Tractor Junction",
+    "snippet": "Mahindra Jivo and Kubota MU4501 are common small tractors under 30 horsepower.",
+    "date": ""
+   }
+  ],
+  "Price ranges Tamil Nadu": [
+   {
+    "url": "https://www.tractorjunction.com/price",
+    "title": "Tractor Junction",
+    "snippet": "Mini tractors in India typically cost 3 to 7 lakh rupees.",
+    "date": ""
+   },
+   {
+    "url": "https://www.tractorguru.in/price",
+    "title": "Tractor Guru",
+    "snippet": "Mini tractors in India typically cost 3 to 7 lakh rupees.",
+    "date": ""
+   }
+  ],
+  "Tamil Nadu subsidy schemes Tamil Nadu": [
+   {
+    "url": "https://www.tn.gov.in/agrieng",
+    "title": "TN Agriculture Engineering",
+    "snippet": "The Tamil Nadu agriculture engineering department offers subsidy on farm machinery.",
+    "date": ""
+   },
+   {
+    "url": "https://www.thehindu.com/tn-farm-subsidy",
+    "title": "The Hindu",
+    "snippet": "The Tamil Nadu agriculture engineering department offers subsidy on farm machinery.",
+    "date": ""
+   }
+  ],
+  "Loans and financing Tamil Nadu": [
+   {
+    "url": "https://www.tncoopbank.in/loans",
+    "title": "TN Coop Bank",
+    "snippet": "Cooperative banks in Tamil Nadu offer crop and machinery loans.",
+    "date": ""
+   }
+  ],
+  "*": [],
+  "Second-hand tractors Tamil Nadu": [
+   {
+    "url": "https://www.tractorjunction.com/second-hand",
+    "title": "Tractor Junction",
+    "snippet": "Used mini tractors in Tamil Nadu sell for 1.5 to 4 lakh rupees.",
+    "date": ""
+   },
+   {
+    "url": "https://www.olx.in/used-tractors",
+    "title": "OLX",
+    "snippet": "Used mini tractors in Tamil Nadu sell for 1.5 to 4 lakh rupees.",
+    "date": ""
+   }
+  ]
+ },
+ "findings": {
+  "Small tractor models": [
+   {
+    "text": "Mahindra Jivo and Kubota MU4501 are common small tractors under 30 horsepower.",
+    "status": "confirmed",
+    "sources": [
+     {
+      "url": "https://www.mahindratractors.com/jivo",
+      "title": "Mahindra"
+     },
+     {
+      "url": "https://www.tractorjunction.com/mini-tractors",
+      "title": "Tractor Junction"
+     }
+    ]
+   }
+  ],
+  "Price ranges": [
+   {
+    "text": "Mini tractors in India typically cost 3 to 7 lakh rupees.",
+    "status": "confirmed",
+    "sources": [
+     {
+      "url": "https://www.tractorjunction.com/price",
+      "title": "Tractor Junction"
+     },
+     {
+      "url": "https://www.tractorguru.in/price",
+      "title": "Tractor Guru"
+     }
+    ]
+   }
+  ],
+  "Tamil Nadu subsidy schemes": [
+   {
+    "text": "The Tamil Nadu agriculture engineering department offers subsidy on farm machinery.",
+    "status": "confirmed",
+    "sources": [
+     {
+      "url": "https://www.tn.gov.in/agrieng",
+      "title": "TN Agriculture Engineering",
+      "primary": true
+     },
+     {
+      "url": "https://www.thehindu.com/tn-farm-subsidy",
+      "title": "The Hindu"
+     }
+    ]
+   }
+  ],
+  "Second-hand tractors": [
+   {
+    "text": "Used mini tractors in Tamil Nadu sell for 1.5 to 4 lakh rupees.",
+    "status": "confirmed",
+    "sources": [
+     {
+      "url": "https://www.tractorjunction.com/second-hand",
+      "title": "Tractor Junction"
+     },
+     {
+      "url": "https://www.olx.in/used-tractors",
+      "title": "OLX"
+     }
+    ]
+   }
+  ]
+ },
+ "brief": {
+  "title": "Small tractors and subsidies in Tamil Nadu",
+  "overview": "Small tractors under thirty horsepower cost about three to seven lakh rupees. The Tamil Nadu agriculture engineering department offers machinery subsidy.",
+  "sections": [
+   {
+    "heading": "Small tractor models",
+    "bullets": [
+     "Mahindra Jivo and Kubota MU4501 are common small tractors under 30 horsepower."
+    ],
+    "confidence": "medium"
+   },
+   {
+    "heading": "Price ranges",
+    "bullets": [
+     "Mini tractors in India typically cost 3 to 7 lakh rupees."
+    ],
+    "confidence": "medium"
+   },
+   {
+    "heading": "Tamil Nadu subsidy schemes",
+    "bullets": [
+     "The Tamil Nadu agriculture engineering department offers subsidy on farm machinery."
+    ],
+    "confidence": "medium"
+   },
+   {
+    "heading": "Second-hand tractors",
+    "bullets": [
+     "Used mini tractors in Tamil Nadu sell for 1.5 to 4 lakh rupees."
+    ],
+    "confidence": "medium"
+   }
+  ],
+  "talking_points": [
+   "Open with the most recent development."
+  ],
+  "questions_to_ask": [
+   "What is the next milestone?"
+  ],
+  "sources": [
+   {
+    "url": "https://www.mahindratractors.com/jivo",
+    "title": "Mahindra"
+   },
+   {
+    "url": "https://www.tractorjunction.com/mini-tractors",
+    "title": "Tractor Junction"
+   },
+   {
+    "url": "https://www.tractorjunction.com/price",
+    "title": "Tractor Junction"
+   },
+   {
+    "url": "https://www.tractorguru.in/price",
+    "title": "Tractor Guru"
+   },
+   {
+    "url": "https://www.tn.gov.in/agrieng",
+    "title": "TN Agriculture Engineering",
+    "primary": true
+   },
+   {
+    "url": "https://www.thehindu.com/tn-farm-subsidy",
+    "title": "The Hindu"
+   },
+   {
+    "url": "https://www.tractorjunction.com/second-hand",
+    "title": "Tractor Junction"
+   },
+   {
+    "url": "https://www.olx.in/used-tractors",
+    "title": "OLX"
+   }
+  ],
+  "not_covered": []
+ },
+ "replan": {
+  "purpose": "buying_decision",
+  "audience_note": "A farmer in Tamil Nadu comparing small tractors and subsidies.",
+  "subtopics": [
+   {
+    "title": "Small tractor models",
+    "queries": [
+     "Small tractor models Tamil Nadu"
+    ]
+   },
+   {
+    "title": "Price ranges",
+    "queries": [
+     "Price ranges Tamil Nadu"
+    ]
+   },
+   {
+    "title": "Tamil Nadu subsidy schemes",
+    "queries": [
+     "Tamil Nadu subsidy schemes Tamil Nadu"
+    ]
+   },
+   {
+    "title": "Second-hand tractors",
+    "queries": [
+     "Second-hand tractors Tamil Nadu"
+    ]
+   }
+  ]
+ }
+}

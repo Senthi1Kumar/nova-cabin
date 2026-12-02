@@ -1,0 +1,488 @@
+"""Unified Nova Cabin CLI (`nova`).
+
+Subcommands:
+    nova run [args...]                    Launch the cockpit application (main.py)
+    nova setup [args...]                  Run setup.sh installer with progress & ETA
+    nova doctor [--json]                  Check hardware, models, keys, vault and network
+    nova status                           Show single-source paths, vault & log summary
+    nova vault <cmd> [args...]            Manage encrypted secrets (.env.vault)
+    nova logs [-n N] [--errors] [-f]      Inspect logs or export redacted debug bundle (--export)
+"""
+from __future__ import annotations
+
+import argparse
+import importlib.util
+import json
+import os
+import platform
+import re
+import shutil
+import subprocess
+import sys
+import time
+import zipfile
+from pathlib import Path
+from typing import Any
+
+from . import config, vault
+from .telemetry.redact import add_secret, scrub_text
+
+ROOT = Path(__file__).resolve().parents[1]
+
+_DURATION_RE = re.compile(r"^(\d+(?:\.\d+)?)\s*([smhd])$", re.IGNORECASE)
+_DURATION_MULT = {"s": 1, "m": 60, "h": 3600, "d": 86400}
+
+_NON_SECRET_TOGGLES = (
+    "LLM_PROVIDER",
+    "OPENROUTER_MODEL",
+    "DEEP_COORDINATOR_MODEL",
+    "DEEP_RESEARCH_MODEL",
+    "STT_PROVIDER",
+    "TTS_PROVIDER",
+    "VAD_ENGINE",
+    "AIC_ENHANCE_MODEL",
+    "AIC_ENHANCEMENT_LEVEL",
+    "AIC_VAD_MODEL",
+    "AIC_TYTO_ENABLED",
+    "LISTEN_MODE",
+    "SPEAKER_GATE",
+    "ASR_GATE",
+    "MAP_PROVIDER",
+    "MAP_3D",
+    "MAP_HEADING_UP",
+    "MAPBOX_STYLE",
+    "AGENT_HARNESS",
+    "AUTO_TOOLSET_ROUTING",
+    "FLOWS_ENABLED",
+    "MEMORY",
+    "TELEMETRY",
+    "SIMULATION",
+    "LOG_LEVEL",
+)
+
+_STREAMS = ("app", "conversation", "tools", "perf")
+_PERF_FIELDS = ("ttfa_ms", "stt_ms", "first_token_ms", "tools_ms", "tts_first_ms", "total_ms")
+
+
+def _paths(env_file: Path | None = None) -> dict[str, Path]:
+    env_path = env_file or (ROOT / ".env")
+    dotenv = config.load_dotenv(env_path) if env_path.is_file() else {}
+    xdg_data = Path(os.environ.get("XDG_DATA_HOME") or (Path.home() / ".local" / "share"))
+    xdg_cfg = Path(os.environ.get("XDG_CONFIG_HOME") or (Path.home() / ".config"))
+    data_raw = os.environ.get("NOVA_CABIN_DATA") or dotenv.get("NOVA_CABIN_DATA") or ""
+    data_dir = Path(data_raw).expanduser() if data_raw else (xdg_data / "nova-cabin")
+    return {
+        "root": ROOT,
+        "env": env_path,
+        "vault": vault.vault_path(env_path.parent),
+        "vault_key": vault.key_path(),
+        "data": data_dir,
+        "logs": data_dir / "logs",
+        "nova_models": data_dir / "models",
+        "driveos_models": xdg_data / "drive-os" / "models",
+        "config_dir": xdg_cfg / "nova-cabin",
+    }
+
+
+def _parse_since(spec: str | None) -> float | None:
+    if not spec:
+        return None
+    m = _DURATION_RE.match(spec.strip())
+    if not m:
+        raise ValueError(f"invalid --since duration {spec!r} (expected e.g. 30m, 2h, 7d)")
+    seconds = float(m.group(1)) * _DURATION_MULT[m.group(2).lower()]
+    return time.time() - seconds
+
+
+def _load_doctor():
+    spec = importlib.util.spec_from_file_location("nova_doctor", ROOT / "scripts" / "doctor.py")
+    assert spec and spec.loader
+    mod = importlib.util.module_from_spec(spec)
+    sys.modules["nova_doctor"] = mod
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def _iter_stream_files(logs_dir: Path, stream: str) -> list[Path]:
+    if not logs_dir.is_dir():
+        return []
+    rotated = sorted(logs_dir.glob(f"{stream}.*.jsonl"), key=lambda p: p.stat().st_mtime)
+    active = logs_dir / f"{stream}.jsonl"
+    return [*rotated, *([active] if active.is_file() else [])]
+
+
+def _parse_record(line: str) -> dict[str, Any]:
+    s = line.strip()
+    if not s:
+        return {}
+    try:
+        obj = json.loads(s)
+        return obj if isinstance(obj, dict) else {"kind": "raw", "msg": s}
+    except json.JSONDecodeError:
+        return {"kind": "raw", "msg": s}
+
+
+def _is_error_record(stream: str, rec: dict[str, Any]) -> bool:
+    level = str(rec.get("level") or "").upper()
+    if level in ("WARNING", "ERROR", "CRITICAL"):
+        return True
+    if rec.get("exc") or rec.get("error"):
+        return True
+    if rec.get("kind") == "stderr":
+        return True
+    if stream == "tools" and rec.get("kind") == "event":
+        summary = rec.get("summary")
+        if isinstance(summary, dict) and summary.get("error"):
+            return True
+    msg = str(rec.get("msg") or "").lower()
+    return "traceback" in msg or "exception" in msg
+
+
+def _format_record(rec: dict[str, Any]) -> str:
+    ts = rec.get("ts")
+    stamp = time.strftime("%H:%M:%S", time.localtime(float(ts))) if isinstance(ts, (int, float)) else "--:--:--"
+    kind = rec.get("kind") or "log"
+    if kind == "tool":
+        base = f"[{stamp}] TOOL {rec.get('name', '?')} ({rec.get('duration_ms', 0):.0f}ms)"
+        if rec.get("error"):
+            base += f" ERROR={rec['error']}"
+        return base
+    if kind == "llm":
+        return (f"[{stamp}] LLM {rec.get('model', '?')} "
+                f"in={rec.get('tokens_in', 0)} out={rec.get('tokens_out', 0)}")
+    if kind == "text":
+        return f"[{stamp}] {str(rec.get('role', 'chat')).upper()}: {rec.get('text', '')}"
+    level = str(rec.get("level") or kind).upper()
+    logger = rec.get("logger")
+    head = f"[{stamp}] {level}" + (f" {logger}" if logger else "")
+    msg = rec.get("msg") or json.dumps(rec, ensure_ascii=False)
+    line = f"{head}: {msg}"
+    if rec.get("exc"):
+        line += f"\n{rec['exc']}"
+    return line
+
+
+def _register_known_secrets(paths: dict[str, Path]) -> tuple[dict[str, str], dict[str, str], str]:
+    """Load current `.env` and readable `.env.vault` secrets and register every sensitive value with redact."""
+    env_map = config.load_dotenv(paths["env"]) if paths["env"].is_file() else {}
+    vault_map: dict[str, str] = {}
+    vault_state = "none"
+    if paths["vault"].is_file():
+        try:
+            vault_map = vault.read(paths["vault"], paths["vault_key"])
+            vault_state = f"ok ({len(vault_map)} keys)"
+        except vault.VaultError as e:
+            vault_state = f"locked ({e})"
+    for k, v in env_map.items():
+        if v and (vault.is_secret(k) or any(tok in k.upper() for tok in ("API_KEY", "TOKEN", "SECRET", "PASSWORD"))):
+            add_secret(v)
+    for k, v in vault_map.items():
+        if v:
+            add_secret(v)
+    for k, v in os.environ.items():
+        if v and (vault.is_secret(k) or any(tok in k.upper() for tok in ("API_KEY", "TOKEN", "SECRET", "PASSWORD"))):
+            add_secret(v)
+    return env_map, vault_map, vault_state
+
+
+def _percentile(vals: list[float], pct: float) -> float | None:
+    if not vals:
+        return None
+    s = sorted(vals)
+    idx = min(len(s) - 1, max(0, int(round((pct / 100.0) * (len(s) - 1)))))
+    return round(s[idx], 2)
+
+
+def _model_inventory(paths: dict[str, Path]) -> list[dict[str, Any]]:
+    items: list[dict[str, Any]] = []
+    for label, root in (("nova", paths["nova_models"]), ("driveos", paths["driveos_models"])):
+        if not root.is_dir():
+            continue
+        for p in sorted(root.rglob("*")):
+            if p.is_file():
+                items.append({"store": label, "rel": str(p.relative_to(root)), "bytes": p.stat().st_size})
+    return items
+
+
+def _system_snapshot(paths: dict[str, Path]) -> dict[str, Any]:
+    pi_model = ""
+    dt = Path("/proc/device-tree/model")
+    if dt.is_file():
+        try:
+            pi_model = dt.read_text(errors="replace").replace("\x00", "").strip()
+        except OSError:
+            pass
+    disk = shutil.disk_usage(paths["data"] if paths["data"].exists() else Path.home())
+    lib_map = paths["root"] / "mapservice" / "build" / "libnova_map.so"
+    return {
+        "captured_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+        "platform": platform.platform(),
+        "machine": platform.machine(),
+        "python": platform.python_version(),
+        "cpu_count": os.cpu_count(),
+        "device_model": pi_model or None,
+        "disk_free_gb": round(disk.free / 1e9, 2),
+        "native_map_so": lib_map.is_file(),
+        "paths": {k: str(v) for k, v in paths.items()},
+        "models": _model_inventory(paths),
+    }
+
+
+def _config_keys_snapshot(env_map: dict[str, str], vault_map: dict[str, str], vault_state: str) -> dict[str, Any]:
+    """Export ONLY key presence/source and whitelisted non-secret runtime toggles."""
+    ex_path = ROOT / ".env.example"
+    example_keys = list(config.load_dotenv(ex_path).keys()) if ex_path.is_file() else []
+    all_keys = sorted(set(example_keys) | set(env_map.keys()) | set(vault_map.keys()))
+    sources: dict[str, str] = {}
+    for k in all_keys:
+        if vault_map.get(k):
+            sources[k] = "vault"
+        elif env_map.get(k):
+            sources[k] = "env"
+        elif os.environ.get(k):
+            sources[k] = "process_env"
+        else:
+            sources[k] = "unset"
+    toggles = {
+        k: (os.environ.get(k) or env_map.get(k) or "")
+        for k in _NON_SECRET_TOGGLES
+        if (os.environ.get(k) or env_map.get(k))
+    }
+    return {"vault_status": vault_state, "key_sources": sources, "runtime_toggles": toggles}
+
+
+def _scrub_json_values(obj: Any) -> Any:
+    if isinstance(obj, str):
+        return scrub_text(obj)
+    if isinstance(obj, dict):
+        return {k: _scrub_json_values(v) for k, v in obj.items()}
+    if isinstance(obj, list):
+        return [_scrub_json_values(v) for v in obj]
+    return obj
+
+
+def export_debug_bundle(
+    out_path: Path | None = None,
+    *,
+    env_file: Path | None = None,
+    since_ts: float | None = None,
+    run_doctor: bool = True,
+) -> tuple[Path, int]:
+    """Create a redacted diagnostic zip bundle containing logs, errors, doctor, system, config keys & perf stats."""
+    paths = _paths(env_file)
+    env_map, vault_map, vault_state = _register_known_secrets(paths)
+    if out_path is None:
+        out_path = Path.cwd() / f"nova-debug-{time.strftime('%Y%m%d-%H%M%S')}.zip"
+    out_path = out_path.expanduser().resolve()
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+
+    error_lines: list[str] = []
+    perf_vals: dict[str, list[float]] = {k: [] for k in _PERF_FIELDS}
+    tool_counts: dict[str, int] = {}
+    tool_errors: list[dict[str, Any]] = []
+    written = 0
+
+    with zipfile.ZipFile(out_path, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+        def put_text(arcname: str, text: str) -> None:
+            nonlocal written
+            zf.writestr(arcname, scrub_text(text))
+            written += 1
+
+        def put_json(arcname: str, obj: Any) -> None:
+            nonlocal written
+            zf.writestr(arcname, json.dumps(_scrub_json_values(obj), indent=2) + "\n")
+            written += 1
+
+        for stream in _STREAMS:
+            for src in _iter_stream_files(paths["logs"], stream):
+                kept_lines: list[str] = []
+                for raw in src.read_text(encoding="utf-8", errors="replace").splitlines():
+                    if not raw.strip():
+                        continue
+                    rec = _parse_record(raw)
+                    ts = rec.get("ts")
+                    if since_ts is not None and isinstance(ts, (int, float)) and ts < since_ts:
+                        continue
+                    clean_line = scrub_text(raw)
+                    kept_lines.append(clean_line)
+                    if _is_error_record(stream, rec):
+                        error_lines.append(f"[{stream}] {scrub_text(_format_record(rec))}")
+                    if stream == "perf" and rec.get("kind") == "turn":
+                        for k in _PERF_FIELDS:
+                            v = rec.get(k)
+                            if isinstance(v, (int, float)):
+                                perf_vals[k].append(float(v))
+                    if stream == "tools" and rec.get("kind") == "tool":
+                        name = str(rec.get("name") or "unknown")
+                        tool_counts[name] = tool_counts.get(name, 0) + 1
+                        if rec.get("error"):
+                            tool_errors.append({
+                                "ts": ts,
+                                "name": name,
+                                "error": scrub_text(str(rec["error"])),
+                            })
+                if kept_lines:
+                    put_text(f"logs/{src.name}", "\n".join(kept_lines) + "\n")
+
+        put_text("logs/errors.txt", "\n".join(error_lines) + ("\n" if error_lines else "No errors recorded.\n"))
+
+        perf_summary = {
+            "turns": len(perf_vals["total_ms"]),
+            "latency_ms": {
+                k: {"count": len(vs), "p50": _percentile(vs, 50), "p95": _percentile(vs, 95)}
+                for k, vs in perf_vals.items() if vs
+            },
+            "tool_calls": tool_counts,
+            "tool_errors": tool_errors[-50:],
+            "error_count": len(error_lines),
+        }
+        put_json("diagnostics/perf_summary.json", perf_summary)
+        put_json("diagnostics/system.json", _system_snapshot(paths))
+        put_json("diagnostics/config_keys.json", _config_keys_snapshot(env_map, vault_map, vault_state))
+
+        if run_doctor:
+            doc = _load_doctor()
+            checks = doc.report()
+            doc_json = {"ok": doc.exit_code(checks) == 0, "checks": [c.__dict__ for c in checks]}
+            put_json("diagnostics/doctor.json", doc_json)
+            put_text("diagnostics/doctor.txt", doc.render(checks) + "\n")
+
+        manifest = (
+            "Nova Cabin diagnostic bundle (all log lines scrubbed with cabin.telemetry.redact)\n"
+            f"Created: {time.strftime('%Y-%m-%d %H:%M:%S')}\n"
+            f"Files written: {written + 1}\n"
+            "Secrets policy: .env values and vault secrets are NEVER included.\n"
+        )
+        put_text("README.txt", manifest)
+
+    return out_path, written
+
+
+def _cmd_logs(args: argparse.Namespace) -> int:
+    paths = _paths(args.env)
+    try:
+        since_ts = _parse_since(args.since)
+    except ValueError as e:
+        print(f"logs: {e}", file=sys.stderr)
+        return 2
+
+    if args.export is not None:
+        target = Path(args.export) if args.export else None
+        out_path, nfiles = export_debug_bundle(
+            target, env_file=args.env, since_ts=since_ts, run_doctor=not args.no_doctor)
+        size_kb = out_path.stat().st_size / 1024.0
+        print(f"Exported debug bundle: {out_path} ({nfiles} files, {size_kb:.1f} KB)")
+        return 0
+
+    log_file = paths["logs"] / f"{args.stream}.jsonl"
+    if args.follow:
+        print(f"Following {log_file} (Ctrl+C to stop)...")
+        pos = log_file.stat().st_size if log_file.is_file() else 0
+        try:
+            while True:
+                if log_file.is_file():
+                    size = log_file.stat().st_size
+                    if size < pos:
+                        pos = 0
+                    if size > pos:
+                        with log_file.open("r", encoding="utf-8", errors="replace") as fh:
+                            fh.seek(pos)
+                            for raw in fh:
+                                rec = _parse_record(raw)
+                                if not rec:
+                                    continue
+                                if args.errors and not _is_error_record(args.stream, rec):
+                                    continue
+                                print(_format_record(rec), flush=True)
+                            pos = fh.tell()
+                time.sleep(0.3)
+        except KeyboardInterrupt:
+            return 0
+
+    lines: list[str] = []
+    for src in _iter_stream_files(paths["logs"], args.stream):
+        for raw in src.read_text(encoding="utf-8", errors="replace").splitlines():
+            rec = _parse_record(raw)
+            if not rec:
+                continue
+            ts = rec.get("ts")
+            if since_ts is not None and isinstance(ts, (int, float)) and ts < since_ts:
+                continue
+            if args.errors and not _is_error_record(args.stream, rec):
+                continue
+            lines.append(_format_record(rec))
+
+    if not lines:
+        print(f"No matching records in {paths['logs']} ({args.stream}).")
+        return 0
+    for ln in lines[-max(1, args.lines):]:
+        print(ln)
+    return 0
+
+
+def _cmd_status(args: argparse.Namespace) -> int:
+    paths = _paths(args.env)
+    env_map, vault_map, vault_state = _register_known_secrets(paths)
+    env_set = sum(1 for v in env_map.values() if v)
+    log_files = list(paths["logs"].glob("*.jsonl")) if paths["logs"].is_dir() else []
+    log_bytes = sum(p.stat().st_size for p in log_files)
+    doc = _load_doctor()
+    checks = doc.report()
+    counts = {s: sum(c.state == s for c in checks) for s in ("ok", "degraded", "missing")}
+
+    print("Nova Cabin Status")
+    print(f"  Repo root     : {paths['root']}")
+    print(f"  Data & logs   : {paths['logs']} ({len(log_files)} file(s), {log_bytes / 1024:.1f} KB)")
+    print(f"  Nova models   : {paths['nova_models']}")
+    print(f"  DriveOS models: {paths['driveos_models']}")
+    print(f"  Vault (.env)  : {vault_state}; .env has {env_set} non-empty key(s); key={paths['vault_key']}")
+    print(f"  Doctor        : {counts['ok']} ok, {counts['degraded']} degraded, {counts['missing']} missing")
+    return doc.exit_code(checks)
+
+
+def main(argv: list[str] | None = None) -> int:
+    ap = argparse.ArgumentParser(prog="nova", description="Nova Cabin unified CLI")
+    ap.add_argument("--env", type=Path, default=ROOT / ".env", help="path to .env file")
+    sub = ap.add_subparsers(dest="cmd", required=True)
+
+    sub.add_parser("run", help="launch the Nova Cabin application (main.py)")
+    sub.add_parser("setup", help="run setup.sh installer")
+    sub.add_parser("doctor", help="run peripheral, model, key and vault health checks")
+    sub.add_parser("status", help="show single-source paths, vault & log summary")
+    sub.add_parser("vault", help="manage .env.vault secrets (seal, list, check, set, rotate, export-team)")
+
+    lp = sub.add_parser("logs", help="view, follow, filter, or export redacted debug logs")
+    lp.add_argument("-n", "--lines", type=int, default=50, help="number of recent records to show (default: 50)")
+    lp.add_argument("--stream", choices=_STREAMS, default="app", help="telemetry stream (default: app)")
+    lp.add_argument("--errors", action="store_true", help="only show warnings, errors, stderr, and failed tools")
+    lp.add_argument("--since", help="only include records newer than duration (e.g. 30m, 2h, 7d)")
+    lp.add_argument("-f", "--follow", action="store_true", help="follow live log output")
+    lp.add_argument("--export", nargs="?", const="", default=None, metavar="ZIP",
+                    help="export redacted logs + diagnostics into a zip bundle")
+    lp.add_argument("--no-doctor", action="store_true", help="skip live doctor probes during --export")
+
+    args, rest = ap.parse_known_args(argv)
+
+    if args.cmd == "run":
+        cmd = [sys.executable, str(ROOT / "main.py"), *rest]
+        if "--env" not in rest and args.env != ROOT / ".env":
+            cmd.extend(["--env", str(args.env)])
+        return subprocess.run(cmd, check=False).returncode
+    if args.cmd == "setup":
+        return subprocess.run(["bash", str(ROOT / "setup.sh"), *rest], check=False).returncode
+    if args.cmd == "doctor":
+        return _load_doctor().main(rest)
+    if args.cmd == "status":
+        return _cmd_status(args)
+    if args.cmd == "vault":
+        v_argv = list(rest)
+        if "--env" not in v_argv:
+            v_argv = ["--env", str(args.env), *v_argv]
+        return vault.main(v_argv)
+    if args.cmd == "logs":
+        return _cmd_logs(args)
+    return 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

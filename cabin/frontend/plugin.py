@@ -32,18 +32,28 @@ def checkout_open(engine) -> bool:
     return pay is not None and getattr(pay, "co", None) is not None
 
 
+def elicitation_open(engine) -> bool:
+    """True while Voice/UI HITL confirmation is active so yes/no answers need no wake phrase."""
+    broker = getattr(getattr(engine, "orchestrator", None), "broker", None)
+    if broker is not None and getattr(broker, "is_pending", False):
+        return True
+    gate = getattr(engine, "google_gate", None)
+    pending = getattr(gate, "_pending", None) if gate is not None else None
+    return pending is not None and not pending.done()
+
+
 def needs_wake(engine) -> bool:
     """Hands-free turns start with the wake phrase. A tap is push-to-talk, and so is
-    an open checkout or the short window after Nova finishes speaking."""
+    an open checkout, active HITL confirmation, or the short window after Nova finishes speaking."""
     if getattr(engine, "_from_tap", False):
         return False
     return not (otp_pending(engine) or followup(engine))
 
 
 def followup(engine) -> bool:
-    """A bare answer needs no wake phrase while a checkout is open, and for a few
+    """A bare answer needs no wake phrase while a checkout or HITL confirm is open, and for a few
     seconds after Nova finishes speaking."""
-    if checkout_open(engine):
+    if checkout_open(engine) or elicitation_open(engine):
         return True
     ended = float(getattr(engine, "_playback_ended_at", 0.0) or 0.0)
     return ended > 0.0 and (time.monotonic() - ended) < WAKE_FOLLOWUP_S

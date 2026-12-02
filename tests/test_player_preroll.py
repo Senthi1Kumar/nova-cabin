@@ -121,3 +121,43 @@ def test_final_clip_is_never_held_and_its_start_is_exact(make):
     start = p.enqueue(pcm(0.1), final=True)
     assert start == pytest.approx(100.0)
     assert p._pull(2400)[1000:2000].any()
+
+
+def test_explicit_preroll_ms_overrides_env(monkeypatch):
+    monkeypatch.setenv("NOVA_AUDIO_MUTE", "1")
+    monkeypatch.setenv("TTS_PREROLL_MS", "200")
+    p = audio.Player(None, preroll_ms=650)
+    p.close()
+    assert p.preroll_s == pytest.approx(0.65)
+
+
+def test_phonon_coalesces_tiny_leading_chunks():
+    import asyncio
+
+    from cabin.providers.tts_phonon import FIRST_CHUNK_S, PhononTTS
+
+    class _Audio:
+        sample_rate = SR
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_a):
+            pass
+
+        def __iter__(self):
+            for _ in range(6):
+                yield np.full(int(SR * 0.08), 0.1, dtype=np.float32)
+
+    class _FakePhonon:
+        def stream(self, _text, voice=None):
+            return _Audio()
+
+    tts = PhononTTS(model=_FakePhonon())
+
+    async def collect():
+        return [c async for c in tts._clause_stream("Hello world again.") if c.pcm16]
+
+    chunks = asyncio.run(collect())
+    assert chunks[0].duration >= FIRST_CHUNK_S
+    assert len(chunks) == 3  # 4 * 0.08s = 0.32s first chunk + 0.08s + 0.08s

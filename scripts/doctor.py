@@ -33,8 +33,8 @@ State = Literal["ok", "degraded", "missing"]
 PROBE_TIMEOUT_S = 5.0
 F455_TARGET_OPFW = "9.16.1.1"
 GPS_PORT = "/dev/serial/by-id/usb-1a86_USB_Serial-if00-port0"
-KEYS = (("OPENROUTER_API_KEY", True), ("MAPBOX_ACCESS_TOKEN", True), ("EXA_API_KEY", False),
-        ("TYPESAFE_API_KEY", False))
+KEYS = (("OPENROUTER_API_KEY", True), ("MAPBOX_ACCESS_TOKEN", True), ("AIC_SDK_LICENSE", False),
+        ("GOOGLE_OAUTH_CLIENT_ID", False), ("EXA_API_KEY", False), ("TYPESAFE_API_KEY", False))
 WEBCAM_RE = re.compile(r"c9\d\d|webcam|logitech|uvc camera", re.IGNORECASE)
 
 
@@ -316,11 +316,14 @@ def probe_models(ctx: Ctx) -> list[Check]:
 
 
 def probe_map(ctx: Ctx) -> list[Check]:
+    native = ROOT / "mapservice" / "build" / "libnova_map.so"
+    if native.is_file():
+        return [Check("map service", "ok", "native 3D map engine (libnova_map.so) built")]
     d = ROOT / "packaging" / "map-service"
     if d.is_dir() and any(d.iterdir()):
         return [Check("map service", "ok", "prebuilt 3D map service installed")]
     return [Check("map service", "degraded", "not installed; the 2D map is used",
-                  "place map-service-*.tar.gz in packaging/vendor and run ./setup.sh")]
+                  "build mapservice/libnova_map.so or place map-service-*.tar.gz in packaging/vendor")]
 
 
 def probe_keys(ctx: Ctx) -> list[Check]:
@@ -331,6 +334,20 @@ def probe_keys(ctx: Ctx) -> list[Check]:
                           "set" if have else "not set",
                           "" if have else f"add {name}= to .env", required))
     return rows
+
+
+def probe_vault(ctx: Ctx) -> list[Check]:
+    from cabin import vault
+    vf = ROOT / vault.VAULT_NAME
+    if not vf.is_file():
+        return [Check("vault", "ok", "plaintext .env (seal secrets with: nova vault seal)")]
+    kp = (Path(ctx.env["NOVA_VAULT_KEY"]).expanduser()
+          if ctx.env.get("NOVA_VAULT_KEY") else ctx.home / ".config" / "nova-cabin" / "vault.key")
+    try:
+        data = vault.read(vf, kp)
+        return [Check("vault", "ok", f"{len(data)} secret(s) sealed in .env.vault")]
+    except vault.VaultError as e:
+        return [Check("vault", "degraded", str(e), "check ~/.config/nova-cabin/vault.key or NOVA_VAULT_KEY")]
 
 
 def probe_memory(ctx: Ctx) -> list[Check]:
@@ -394,7 +411,7 @@ def probe_temp(ctx: Ctx) -> list[Check]:
 PROBES: list[tuple[str, Callable[[Ctx], list[Check]]]] = [
     ("mic", probe_mic), ("echo path", probe_echo), ("speaker", probe_speaker), ("F455", probe_f455),
     ("GPS", probe_gps), ("webcam", probe_webcam), ("Hailo", probe_hailo), ("models", probe_models),
-    ("map service", probe_map), ("keys", probe_keys), ("memory", probe_memory),
+    ("map service", probe_map), ("keys", probe_keys), ("vault", probe_vault), ("memory", probe_memory),
     ("network", probe_network), ("disk", probe_disk),
     ("/tmp", probe_tmp), ("temperature", probe_temp),
 ]

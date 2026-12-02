@@ -1,0 +1,181 @@
+{
+ "now": "2026-03-15T07:30:00+01:00",
+ "eta_min": 20,
+ "items": [
+  {
+   "id": "m13-01",
+   "source": "calendar",
+   "title": "Design review 13.1",
+   "who": "Priya Nair",
+   "when": "2026-03-15T08:53:00+01:00",
+   "snippet": "Agenda attached",
+   "label": {
+    "u": 3,
+    "i": 3,
+    "r": 0.1,
+    "b": 0.9
+   }
+  },
+  {
+   "id": "m13-02",
+   "source": "tasks",
+   "title": "Send slides to team 13.2",
+   "who": "",
+   "when": "2026-03-15T11:30:00+01:00",
+   "snippet": "Due today",
+   "label": {
+    "u": 2,
+    "i": 3,
+    "r": 0.0,
+    "b": 0.6
+   }
+  },
+  {
+   "id": "m13-03",
+   "source": "gmail",
+   "title": "Contract draft waiting on you 13.3",
+   "who": "Lena Fischer",
+   "when": "2026-03-15T04:30:00+01:00",
+   "snippet": "Please confirm when you can",
+   "label": {
+    "u": 3,
+    "i": 3,
+    "r": 0.95,
+    "b": 0.5
+   }
+  },
+  {
+   "id": "m13-04",
+   "source": "chat",
+   "title": "can you look at the build failure 13.4",
+   "who": "Lena Fischer",
+   "when": "2026-03-15T06:50:00+01:00",
+   "snippet": "Waiting on you",
+   "label": {
+    "u": 3,
+    "i": 2,
+    "r": 0.9,
+    "b": 0.7
+   }
+  },
+  {
+   "id": "m13-05",
+   "source": "gmail",
+   "title": "Contract draft waiting on you 13.5",
+   "who": "Tom Becker",
+   "when": "2026-03-15T02:30:00+01:00",
+   "snippet": "Deadline is today",
+   "label": {
+    "u": 2,
+    "i": 3,
+    "r": 0.8,
+    "b": 0.4
+   }
+  },
+  {
+   "id": "m13-06",
+   "source": "calendar",
+   "title": "Social hour 13.6",
+   "who": "Arjun Mehta",
+   "when": "2026-03-15T16:30:00+01:00",
+   "snippet": "Optional",
+   "label": {
+    "u": 0,
+    "i": 1,
+    "r": 0.0,
+    "b": 0.0
+   }
+  },
+  {
+   "id": "m13-07",
+   "source": "calendar",
+   "title": "Coffee chat 13.7",
+   "who": "Priya Nair",
+   "when": "2026-03-15T15:30:00+01:00",
+   "snippet": "Optional",
+   "label": {
+    "u": 0,
+    "i": 1,
+    "r": 0.0,
+    "b": 0.0
+   }
+  },
+  {
+   "id": "m13-08",
+   "source": "tasks",
+   "title": "Rename old folders 13.8",
+   "who": "",
+   "when": null,
+   "snippet": "",
+   "label": {
+    "u": 1,
+    "i": 0,
+    "r": 0.0,
+    "b": 0.0
+   }
+  },
+  {
+   "id": "m13-09",
+   "source": "tasks",
+   "title": "Tidy shared drive 13.9",
+   "who": "",
+   "when": null,
+   "snippet": "",
+   "label": {
+    "u": 1,
+    "i": 0,
+    "r": 0.0,
+    "b": 0.0
+   }
+  },
+  {
+   "id": "m13-10",
+   "source": "gmail",
+   "title": "Cafeteria menu for next week 13.10",
+   "who": "Lena Fischer",
+   "when": "2026-03-14T19:30:00+01:00",
+   "snippet": "Nothing needed",
+   "label": {
+    "u": 0,
+    "i": 0,
+    "r": 0.0,
+    "b": 0.0
+   }
+  },
+  {
+   "id": "m13-11",
+   "source": "gmail",
+   "title": "Weekly digest from the wiki 13.11",
+   "who": "Sofia Rossi",
+   "when": "2026-03-14T19:30:00+01:00",
+   "snippet": "Nothing needed",
+   "label": {
+    "u": 0,
+    "i": 0,
+    "r": 0.0,
+    "b": 0.0
+   }
+  },
+  {
+   "id": "m13-12",
+   "source": "chat",
+   "title": "fyi the printer moved 13.12",
+   "who": "Hana Kim",
+   "when": "2026-03-14T22:30:00+01:00",
+   "snippet": "",
+   "label": {
+    "u": 0,
+    "i": 0,
+    "r": 0.1,
+    "b": 0.0
+   }
+  }
+ ],
+ "expected_top5": [
+  "m13-01",
+  "m13-02",
+  "m13-03",
+  "m13-04",
+  "m13-05"
+ ]
+}

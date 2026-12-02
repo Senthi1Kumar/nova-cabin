@@ -17,6 +17,8 @@ Command line (values are read from stdin and never echoed or printed)::
 from __future__ import annotations
 
 import argparse
+import contextlib
+import fcntl
 import getpass
 import json
 import os
@@ -33,7 +35,8 @@ KEY_ENV = "NOVA_VAULT_KEY"
 DEFAULT_KEY = Path.home() / ".config" / "nova-cabin" / "vault.key"
 IN_VAULT = "# in vault"
 
-_SECRET = re.compile(r"(API_KEY|_TOKEN|SECRET|PASSWORD|PASSWD|_SID|LICENSE|CREDENTIALS?)$|SECRET|^DRIVER_PHONE$")
+_SECRET = re.compile(r"(API_KEY|_TOKEN|SECRET|PASSWORD|PASSWD|_SID|LICENSE|CREDENTIALS?)$|SECRET|^DRIVER_PHONE$|^PHONE_")
+PERSONAL_SECRET_RE = re.compile(r"^(?:DRIVER_PHONE|PHONE_.*|TWILIO_.*)$", re.IGNORECASE)
 
 
 class VaultError(RuntimeError):
@@ -108,6 +111,36 @@ def write(secrets: dict[str, str], vault: Path | None = None, key: Path | None =
     _write_private(vault or vault_path(), f.encrypt(json.dumps(secrets, sort_keys=True).encode()))
 
 
+@contextlib.contextmanager
+def _locked(vault: Path):
+    """Hold an exclusive lock on a sibling lock file for the duration of a read-modify-write."""
+    vault.parent.mkdir(parents=True, exist_ok=True)
+    fd = os.open(vault.with_name(vault.name + ".lock"), os.O_RDWR | os.O_CREAT, 0o600)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        yield
+    finally:
+        os.close(fd)                                  # closing releases the lock
+
+
+def update(changes: dict[str, str | None], vault: Path | None = None, key: Path | None = None) -> dict[str, str]:
+    """Merge ``changes`` into the vault (``None`` deletes a name) and return the new contents.
+
+    The read, merge and write happen under a file lock, so concurrent updates cannot drop each other's names.
+    An existing vault that cannot be opened raises ``VaultError`` and nothing is written.
+    """
+    vault = vault or vault_path()
+    with _locked(vault):
+        data = read(vault, key)
+        for name, value in changes.items():
+            if value is None:
+                data.pop(name, None)
+            else:
+                data[name] = value
+        write(data, vault, key)
+        return data
+
+
 def _blank_env(env: Path, names: set[str]) -> int:
     """Empty the values of ``names`` in ``env`` in place, keeping every other line and comment."""
     if not env.exists() or not names:
@@ -137,6 +170,31 @@ def seal(env: Path, vault: Path | None = None, key: Path | None = None) -> list[
         raise VaultError("vault verification failed; .env left unchanged")
     _blank_env(env, set(found))
     return sorted(found)
+
+
+def export_team(out_vault: Path, out_key: Path, *, env: Path | None = None, vault: Path | None = None,
+                key: Path | None = None, include_twilio: bool = False) -> tuple[list[str], list[str]]:
+    """Write a clean team ``out_vault`` encrypted with a fresh Fernet key at ``out_key``,
+    stripping personal phone and Twilio credentials unless ``include_twilio`` is set."""
+    from .config import load_dotenv
+    src_vault = vault or vault_path(env.parent if env else ROOT)
+    merged: dict[str, str] = read(src_vault, key) if src_vault.exists() else {}
+    if env is not None and env.exists():
+        for k, v in load_dotenv(env).items():
+            if v and is_secret(k):
+                merged[k] = v
+    kept: dict[str, str] = {}
+    excluded: list[str] = []
+    for k, v in merged.items():
+        if PERSONAL_SECRET_RE.match(k) and not (include_twilio and k.upper().startswith("TWILIO_")):
+            excluded.append(k)
+        else:
+            kept[k] = v
+    out_key.parent.mkdir(parents=True, exist_ok=True)
+    os.chmod(out_key.parent, 0o700)
+    _write_private(out_key, Fernet.generate_key())
+    write(kept, out_vault, out_key)
+    return sorted(kept.keys()), sorted(excluded)
 
 
 def rotate(vault: Path | None = None, key: Path | None = None) -> None:
@@ -172,6 +230,10 @@ def main(argv: list[str] | None = None) -> int:
     s.add_argument("name")
     u = sub.add_parser("unset")
     u.add_argument("name")
+    et = sub.add_parser("export-team")
+    et.add_argument("--out", type=Path, required=True)
+    et.add_argument("--key-out", type=Path, required=True)
+    et.add_argument("--include-twilio", action="store_true")
     args = ap.parse_args(argv)
     vault = vault_path(args.env.parent)
     try:
@@ -203,6 +265,12 @@ def main(argv: list[str] | None = None) -> int:
                 return 1
             write(data, vault)
             print(f"removed {args.name}")
+        elif args.cmd == "export-team":
+            kept, excluded = export_team(
+                args.out, args.key_out, env=args.env, vault=vault, include_twilio=args.include_twilio)
+            print(f"exported {len(kept)} team secret(s) to {args.out}: {', '.join(kept) or '-'}")
+            print(f"excluded {len(excluded)} personal key(s): {', '.join(excluded) or '-'}")
+            print(f"team key: {args.key_out} (share vault + key separately)")
     except VaultError as e:
         print(f"vault: {e}", file=sys.stderr)
         return 2

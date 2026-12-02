@@ -174,3 +174,34 @@ def test_close_is_bounded_and_idempotent(tmp_path):
     s.close()
     assert time.monotonic() - t0 < 3
     gate.set()
+
+
+def test_http_client_log_urls_lose_their_query_string(caplog):
+    import io
+    import logging
+
+    from cabin.telemetry import protect_http_logs
+
+    stream = io.StringIO()
+    handler = logging.StreamHandler(stream)
+    handler.setFormatter(logging.Formatter("%(name)s %(message)s"))
+    root = logging.getLogger()
+    root.addHandler(handler)
+    old = root.level
+    root.setLevel(logging.INFO)
+    try:
+        protect_http_logs()
+        logging.getLogger("httpx").info('HTTP Request: %s %s "%s"', "GET",
+                                        "https://people.googleapis.com/v1/people:searchContacts?query=Priya&x=1",
+                                        "HTTP/1.1 200 OK")
+        logging.getLogger("httpx2").info("HTTP Request: GET https://h/p?query=Priya#frag 200")
+        logging.getLogger("other").info("https://h/p?keep=1")
+    finally:
+        root.removeHandler(handler)
+        root.setLevel(old)
+        for f in list(handler.filters):
+            handler.removeFilter(f)
+    out = stream.getvalue()
+    assert "Priya" not in out and "x=1" not in out and "frag" not in out
+    assert 'httpx HTTP Request: GET https://people.googleapis.com/v1/people:searchContacts?<redacted> "HTTP/1.1 200 OK"' in out
+    assert "https://h/p?keep=1" in out

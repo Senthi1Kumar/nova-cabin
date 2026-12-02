@@ -32,6 +32,7 @@ RECENT_PAID_S = 4 * 3600.0          # paid orders the model is reminded of, matc
 OCCUPANT = "driver1"
 PHONE = "+10000000000"
 VERIFY_TIMEOUT_S = 180.0
+CHARGE_SETTLE_S = 45.0              # longest a cancel waits for a charge already sent to the card network
 MAX_ATTEMPTS = 3
 OTP_LENGTH = 6
 
@@ -217,7 +218,7 @@ class Checkout:
     id: str
     cart: dict
     card_token: str
-    stage: str = "review"            # review | verifying | otp | done | closed
+    stage: str = "review"            # review | verifying | otp | capturing | done | closed
     method: str = ""                 # voice | face
     detail: str = ""
     attempts: int = 0
@@ -230,6 +231,12 @@ class Checkout:
     closed: bool = False
     heard: str = ""                  # digits of the spoken code so far
     confirming: bool = False         # six digits heard and read back; waiting for yes
+    approving: bool = False          # an approval was accepted and its verification has not finished
+    charge_attempt: int = 1          # idempotency attempt; moves on only after a definite decline
+    charge_task: asyncio.Future | None = None
+    cancel_requested: bool = False   # a cancel arrived while the charge was in flight
+    cancel_announce: bool = True
+    settled: asyncio.Event = field(default_factory=asyncio.Event)   # set once an in-flight charge is resolved
 
     @property
     def total(self) -> float:
@@ -306,7 +313,7 @@ class Payment:
         home = data_dir() if wallet is None else wallet.dir
         self.wallet = wallet or Wallet(home)
         self.bridge = bridge or VerifierBridge(
-            home, simulated=bool(getattr(engine, "sim", False)),
+            home, simulated=bool(getattr(engine, "explicit_sim", getattr(engine, "sim", False))),
             sim_voice=cfg.get("PAY_SIM_VOICE", "accept"), sim_face=cfg.get("PAY_SIM_FACE", "accept"),
             step_s=cfg.num("PAY_SIM_STEP_S", 0.9), stt=lambda: getattr(engine, "stt", None))
         self.host = PaymentHost(self)
@@ -527,10 +534,10 @@ class Payment:
             rows.append({"icon": "bell", "label": "Status", "value": co.detail, "tint": "#FFB25E"})
         real = self.bridge.real_methods()
         if self.bridge.simulated:
-            rows.append({"icon": "pulse", "label": "Verification", "value": "Simulated (no camera or voice model)"})
+            rows.append({"icon": "pulse", "label": "Verification", "value": "Simulated check — not a real Face ID"})
         elif real:
             rows.append({"icon": "pulse", "label": "Verification", "value": " and ".join(real) + " (on this device)"})
-        busy = co.stage in ("verifying", "otp")
+        busy = co.stage in ("verifying", "otp", "capturing")
         actions = [] if busy else [
             {"key": "approve_voice", "text": "Approve with Voice ID", "icon": "mic", "primary": True},
             {"key": "approve_face", "text": "Approve with Face ID", "icon": "user"},
@@ -574,7 +581,8 @@ class Payment:
         co = self.co
         if co is None:
             return False
-        if co.task is not None and not co.task.done():
+        if (co.task is not None and not co.task.done()) or co.stage in ("verifying", "capturing", "done") \
+                or co.closed:
             asyncio.ensure_future(self.say("I'm already checking. One moment."))
             return True
         co.task = asyncio.ensure_future(self._verify(co, method))
@@ -644,6 +652,9 @@ class Payment:
         stop_face = self._watch_face(method)
         try:
             verifier = self.bridge.verifier_for(method, self.host)
+            if verifier is None and self.bridge.unavailable:
+                return None, ("I can't verify you right now — the face camera isn't available, "
+                              "so I won't take the payment."), False
             if verifier is None:
                 other = "Face ID" if method == "voice" else "Voice ID"
                 return None, (f"{'Voice' if method == 'voice' else 'Face'} ID isn't available on this "
@@ -673,7 +684,19 @@ class Payment:
         await self.say(f"{detail.rstrip('.')}. You can try again, switch method, or cancel.")
 
     async def _capture(self, co: Checkout, result) -> bool:
-        """Capture the payment after a successful verification; False when the charge was declined."""
+        """Capture the payment after a successful verification; False when the charge was declined.
+
+        Entered once per checkout: the stage moves to ``capturing`` before the first await, so a second approval
+        that reaches this point is refused."""
+        if co.closed or co.stage in ("capturing", "done"):
+            return False
+        co.stage = "capturing"
+        try:
+            return await self._capture_once(co, result)
+        finally:
+            co.settled.set()
+
+    async def _capture_once(self, co: Checkout, result) -> bool:
         card = self._active_card()
         place = co.cart.get("place") or {}
         minor = round(co.total * 100)
@@ -721,6 +744,7 @@ class Payment:
         self._release_cart()
         self.co = None
         co.closed = True
+        co.settled.set()
         self._set_system_line(None)
         self._drive = target
         self._drive_at = time.monotonic()
@@ -729,7 +753,12 @@ class Payment:
         offered = self.drive_offer is not None and bool(target)
         if self._drive and not offered:
             self.engine.emit("ask", {"text": "Drive there?", "kind": "drive_there", "place": self._drive.get("name")})
-        await self.say(f"Paid {money_words(co.total, co.currency)} with your {card.spoken}. Your order is placed.")
+        if co.cancel_requested:
+            await self.say(f"The payment went through before the cancel: {money_words(co.total, co.currency)} "
+                           f"at {co.place_name}. Your receipt is on screen.")
+        else:
+            await self.say(f"Paid {money_words(co.total, co.currency)} with your {card.spoken}. "
+                           "Your order is placed.")
         if offered and await self.drive_offer(dict(target)):
             self._drive = None
         return True
@@ -738,17 +767,43 @@ class Payment:
         """The charge through ``self.charger``: its id, or None after the checkout went back to review."""
         place = co.cart.get("place") or {}
         meta = {"checkout_id": co.id, "merchant_id": str(place.get("id") or "unknown"), "tier": tier}
+        meta["attempt"] = co.charge_attempt
+        task = asyncio.ensure_future(self.charger.create_and_capture(
+            minor, co.currency, {"brand": card.brand, "last4": card.last4}, meta))
+        task.add_done_callback(lambda t: t.cancelled() or t.exception())       # never "exception was never retrieved"
+        co.charge_task = task
         try:
-            res = await self.charger.create_and_capture(
-                minor, co.currency, {"brand": card.brand, "last4": card.last4}, meta)
+            res = await asyncio.shield(task)
+        except asyncio.CancelledError:
+            raise
         except Exception as e:                                       # noqa: BLE001
             log.warning("charge failed: %s", type(e).__name__)
+            if await self._cancelled_before_charge(co):               # the outcome is unknown: the key is reused
+                return None
             await self._declined(co, "The payment could not be completed", count=False)
             return None
         if not getattr(res, "ok", False):
+            unknown = bool(getattr(res, "unknown", False))
+            if not unknown:
+                co.charge_attempt += 1                                # a definite decline: the next try is new
+            if await self._cancelled_before_charge(co, certain=not unknown):
+                return None
             await self._declined(co, str(getattr(res, "detail", "") or "The card was declined"))
             return None
         return str(getattr(res, "id", "") or "")
+
+    async def _cancelled_before_charge(self, co: Checkout, certain: bool = False) -> bool:
+        """A cancel arrived during the charge and the charge did not go through: finish the cancel and say what
+        is true. ``certain`` is False when the card network never answered."""
+        if not co.cancel_requested:
+            return False
+        announce, co.cancel_requested = co.cancel_announce, False
+        co.stage = "review"
+        await self._close(co, announce=False)
+        if announce:
+            await self.say("Cancelled. Nothing was charged." if certain else
+                           "Cancelled, but I could not confirm the card result. Check your card before paying again.")
+        return True
 
     async def _receipt_map(self, receipt: dict, target: dict) -> None:
         """Add the car-to-shop route map under the receipt's button once it is drawn; the receipt never waits."""
@@ -787,6 +842,29 @@ class Payment:
                 return
 
     async def _close(self, co: Checkout, *, announce: bool = True) -> None:
+        if co.stage == "capturing" and not co.closed:
+            # The charge is already with the card network and cannot be recalled: wait for its answer, which
+            # the capture reports truthfully (paid before the cancel, or nothing charged).
+            if not co.cancel_requested:
+                co.cancel_requested, co.cancel_announce = True, announce
+            try:
+                await asyncio.wait_for(co.settled.wait(), CHARGE_SETTLE_S)
+                return
+            except TimeoutError:
+                if co.closed or co.stage != "capturing":
+                    return
+                log.warning("cancel: charge still unresolved after %ss", CHARGE_SETTLE_S)
+                co.cancel_requested = False
+                await self._teardown(co)
+                if announce:
+                    await self.say("I couldn't confirm whether the payment went through. "
+                                   "Check your card before paying again.")
+                return
+        await self._teardown(co)
+        if announce:
+            await self.say("Okay, I cancelled the checkout. Nothing was charged.")
+
+    async def _teardown(self, co: Checkout) -> None:
         co.closed = True
         if co.waiter is not None and not co.waiter.done():
             co.waiter.set_result(False)
@@ -795,7 +873,8 @@ class Payment:
                 co.verifier.cancel()
             except Exception:
                 log.exception("verifier cancel failed")
-        if co.task is not None and not co.task.done() and co.task is not asyncio.current_task():
+        if (co.task is not None and not co.task.done() and co.task is not asyncio.current_task()
+                and co.stage != "capturing"):
             co.task.cancel()
         if self.co is co:
             self.co = None
@@ -805,8 +884,6 @@ class Payment:
         self.engine.last_card = cancelled
         self.engine.emit("card", cancelled)
         self.engine.emit("checkout", {"stage": "closed"})
-        if announce:
-            await self.say("Okay, I cancelled the checkout. Nothing was charged.")
 
     # one-time code -------------------------------------------------------------
     async def otp_roundtrip(self, timeout_s: float) -> bool:
@@ -891,7 +968,7 @@ class Payment:
         co = self.co
         if co is None:
             return
-        if co.stage in ("verifying", "otp"):
+        if co.stage in ("verifying", "otp", "capturing"):
             await self.say("I can't change the card while I'm verifying. Cancel first.")
             return
         current = self.wallet.get(co.card_token)
@@ -985,7 +1062,7 @@ class Payment:
         if CANCEL_RE.match(t):
             await self._close(co)
             return True
-        if co.stage in ("verifying", "otp"):
+        if co.stage in ("verifying", "otp", "capturing"):
             if APPROVE_RE.match(t) or FACE_RE.match(t):
                 await self.say("I'm already checking. One moment.")
                 return True

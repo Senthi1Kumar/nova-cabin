@@ -1,0 +1,181 @@
+{
+ "now": "2026-03-08T07:30:00+01:00",
+ "eta_min": 10,
+ "items": [
+  {
+   "id": "m06-01",
+   "source": "calendar",
+   "title": "Sprint planning 6.1",
+   "who": "Priya Nair",
+   "when": "2026-03-08T08:58:00+01:00",
+   "snippet": "Agenda attached",
+   "label": {
+    "u": 3,
+    "i": 3,
+    "r": 0.1,
+    "b": 0.9
+   }
+  },
+  {
+   "id": "m06-02",
+   "source": "tasks",
+   "title": "Book venue for offsite 6.2",
+   "who": "",
+   "when": "2026-03-08T09:30:00+01:00",
+   "snippet": "Due today",
+   "label": {
+    "u": 2,
+    "i": 3,
+    "r": 0.0,
+    "b": 0.6
+   }
+  },
+  {
+   "id": "m06-03",
+   "source": "gmail",
+   "title": "Need your sign-off before noon 6.3",
+   "who": "Lena Fischer",
+   "when": "2026-03-08T04:30:00+01:00",
+   "snippet": "Please confirm when you can",
+   "label": {
+    "u": 3,
+    "i": 3,
+    "r": 0.95,
+    "b": 0.5
+   }
+  },
+  {
+   "id": "m06-04",
+   "source": "chat",
+   "title": "ping me when you are in the car 6.4",
+   "who": "Marc Dubois",
+   "when": "2026-03-08T06:50:00+01:00",
+   "snippet": "Waiting on you",
+   "label": {
+    "u": 3,
+    "i": 2,
+    "r": 0.9,
+    "b": 0.7
+   }
+  },
+  {
+   "id": "m06-05",
+   "source": "gmail",
+   "title": "Can you cover the demo today 6.5",
+   "who": "Priya Nair",
+   "when": "2026-03-08T02:30:00+01:00",
+   "snippet": "Deadline is today",
+   "label": {
+    "u": 2,
+    "i": 3,
+    "r": 0.8,
+    "b": 0.4
+   }
+  },
+  {
+   "id": "m06-06",
+   "source": "calendar",
+   "title": "Coffee chat 6.6",
+   "who": "Omar Haddad",
+   "when": "2026-03-08T14:30:00+01:00",
+   "snippet": "Optional",
+   "label": {
+    "u": 0,
+    "i": 1,
+    "r": 0.0,
+    "b": 0.0
+   }
+  },
+  {
+   "id": "m06-07",
+   "source": "calendar",
+   "title": "Learning hour 6.7",
+   "who": "Ines Costa",
+   "when": "2026-03-08T16:30:00+01:00",
+   "snippet": "Optional",
+   "label": {
+    "u": 0,
+    "i": 1,
+    "r": 0.0,
+    "b": 0.0
+   }
+  },
+  {
+   "id": "m06-08",
+   "source": "tasks",
+   "title": "Tidy shared drive 6.8",
+   "who": "",
+   "when": null,
+   "snippet": "",
+   "label": {
+    "u": 1,
+    "i": 0,
+    "r": 0.0,
+    "b": 0.0
+   }
+  },
+  {
+   "id": "m06-09",
+   "source": "tasks",
+   "title": "Rename old folders 6.9",
+   "who": "",
+   "when": null,
+   "snippet": "",
+   "label": {
+    "u": 1,
+    "i": 0,
+    "r": 0.0,
+    "b": 0.0
+   }
+  },
+  {
+   "id": "m06-10",
+   "source": "gmail",
+   "title": "Reminder: badge photo day 6.10",
+   "who": "Ines Costa",
+   "when": "2026-03-07T19:30:00+01:00",
+   "snippet": "Nothing needed",
+   "label": {
+    "u": 0,
+    "i": 0,
+    "r": 0.0,
+    "b": 0.0
+   }
+  },
+  {
+   "id": "m06-11",
+   "source": "gmail",
+   "title": "FYI minor typo in the handbook 6.11",
+   "who": "Sofia Rossi",
+   "when": "2026-03-07T19:30:00+01:00",
+   "snippet": "Nothing needed",
+   "label": {
+    "u": 0,
+    "i": 0,
+    "r": 0.0,
+    "b": 0.0
+   }
+  },
+  {
+   "id": "m06-12",
+   "source": "chat",
+   "title": "lol nice 6.12",
+   "who": "Hana Kim",
+   "when": "2026-03-07T22:30:00+01:00",
+   "snippet": "",
+   "label": {
+    "u": 0,
+    "i": 0,
+    "r": 0.1,
+    "b": 0.0
+   }
+  }
+ ],
+ "expected_top5": [
+  "m06-01",
+  "m06-02",
+  "m06-03",
+  "m06-04",
+  "m06-05"
+ ]
+}

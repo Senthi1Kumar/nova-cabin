@@ -1,11 +1,13 @@
 """``LLM_PIPELINE=pipecat``: the planner's rule actions, the compound deadline and the merged answer, against the engine loop."""
 import asyncio
+import datetime as dt
 import json
 import logging
 import re
 import sys
 import time
 from pathlib import Path
+from unittest import mock
 
 import pytest
 from loguru import logger
@@ -31,9 +33,11 @@ def _stable(messages):
 def both(script, text_in, **kw):
     """The same turn on the engine loop and on the Pipecat loop."""
     out = {}
+    clock = dt.datetime(2026, 1, 15, 9, 30, tzinfo=dt.timezone.utc)
     for kind in ("engine", "pipecat"):
         rig = make_rig(kind, llm=ScriptedLLM(*script), planner=True, **kw)
-        run(rig.turn(text_in))
+        with mock.patch("cabin.tools.local_now", lambda v: clock):
+            run(rig.turn(text_in))
         out[kind] = rig
     return out["engine"], out["pipecat"]
 
@@ -154,6 +158,7 @@ def test_exhausted_rounds_with_tools_only_speak_the_merge_once(brain):
     assert rig.messages[-1] == {"role": "assistant", "content": said(rig)[0]}
 
 
+@pytest.mark.usefixtures("frozen_clock")
 def test_engine_and_pipecat_agree_on_the_compound_scripts():
     scripts = [([TWO_CALLS], []), ([TWO_CALLS], [text("Done, it is 20 degrees.")]),
                ([TWO_CALLS], [text("Okay, "), ("hang",)])]

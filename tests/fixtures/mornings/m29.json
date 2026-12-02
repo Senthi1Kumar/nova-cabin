@@ -1,0 +1,181 @@
+{
+ "now": "2026-03-11T07:30:00+01:00",
+ "eta_min": 10,
+ "items": [
+  {
+   "id": "m29-01",
+   "source": "calendar",
+   "title": "Design review 29.1",
+   "who": "Priya Nair",
+   "when": "2026-03-11T08:48:00+01:00",
+   "snippet": "Agenda attached",
+   "label": {
+    "u": 3,
+    "i": 3,
+    "r": 0.1,
+    "b": 0.9
+   }
+  },
+  {
+   "id": "m29-02",
+   "source": "tasks",
+   "title": "Finish release notes 29.2",
+   "who": "",
+   "when": "2026-03-11T10:30:00+01:00",
+   "snippet": "Due today",
+   "label": {
+    "u": 2,
+    "i": 3,
+    "r": 0.0,
+    "b": 0.6
+   }
+  },
+  {
+   "id": "m29-03",
+   "source": "gmail",
+   "title": "Need your sign-off before noon 29.3",
+   "who": "Ines Costa",
+   "when": "2026-03-11T04:30:00+01:00",
+   "snippet": "Please confirm when you can",
+   "label": {
+    "u": 3,
+    "i": 3,
+    "r": 0.95,
+    "b": 0.5
+   }
+  },
+  {
+   "id": "m29-04",
+   "source": "chat",
+   "title": "need a decision on the schedule 29.4",
+   "who": "Hana Kim",
+   "when": "2026-03-11T06:50:00+01:00",
+   "snippet": "Waiting on you",
+   "label": {
+    "u": 3,
+    "i": 2,
+    "r": 0.9,
+    "b": 0.7
+   }
+  },
+  {
+   "id": "m29-05",
+   "source": "gmail",
+   "title": "Quick question on the roadmap deck 29.5",
+   "who": "Priya Nair",
+   "when": "2026-03-11T02:30:00+01:00",
+   "snippet": "Deadline is today",
+   "label": {
+    "u": 2,
+    "i": 3,
+    "r": 0.8,
+    "b": 0.4
+   }
+  },
+  {
+   "id": "m29-06",
+   "source": "calendar",
+   "title": "Team lunch 29.6",
+   "who": "Tom Becker",
+   "when": "2026-03-11T15:30:00+01:00",
+   "snippet": "Optional",
+   "label": {
+    "u": 0,
+    "i": 1,
+    "r": 0.0,
+    "b": 0.0
+   }
+  },
+  {
+   "id": "m29-07",
+   "source": "calendar",
+   "title": "Optional town hall 29.7",
+   "who": "Marc Dubois",
+   "when": "2026-03-11T14:30:00+01:00",
+   "snippet": "Optional",
+   "label": {
+    "u": 0,
+    "i": 1,
+    "r": 0.0,
+    "b": 0.0
+   }
+  },
+  {
+   "id": "m29-08",
+   "source": "tasks",
+   "title": "Update desk plant roster 29.8",
+   "who": "",
+   "when": null,
+   "snippet": "",
+   "label": {
+    "u": 1,
+    "i": 0,
+    "r": 0.0,
+    "b": 0.0
+   }
+  },
+  {
+   "id": "m29-09",
+   "source": "tasks",
+   "title": "Read industry newsletter 29.9",
+   "who": "",
+   "when": null,
+   "snippet": "",
+   "label": {
+    "u": 1,
+    "i": 0,
+    "r": 0.0,
+    "b": 0.0
+   }
+  },
+  {
+   "id": "m29-10",
+   "source": "gmail",
+   "title": "Reminder: badge photo day 29.10",
+   "who": "Ines Costa",
+   "when": "2026-03-10T19:30:00+01:00",
+   "snippet": "Nothing needed",
+   "label": {
+    "u": 0,
+    "i": 0,
+    "r": 0.0,
+    "b": 0.0
+   }
+  },
+  {
+   "id": "m29-11",
+   "source": "gmail",
+   "title": "Newsletter: office plants 29.11",
+   "who": "Arjun Mehta",
+   "when": "2026-03-10T19:30:00+01:00",
+   "snippet": "Nothing needed",
+   "label": {
+    "u": 0,
+    "i": 0,
+    "r": 0.0,
+    "b": 0.0
+   }
+  },
+  {
+   "id": "m29-12",
+   "source": "chat",
+   "title": "fyi the printer moved 29.12",
+   "who": "Lena Fischer",
+   "when": "2026-03-10T22:30:00+01:00",
+   "snippet": "",
+   "label": {
+    "u": 0,
+    "i": 0,
+    "r": 0.1,
+    "b": 0.0
+   }
+  }
+ ],
+ "expected_top5": [
+  "m29-01",
+  "m29-02",
+  "m29-03",
+  "m29-04",
+  "m29-05"
+ ]
+}

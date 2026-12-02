@@ -44,15 +44,19 @@ class WakeRejectedFrame(DataFrame):
 
 class WakeGate(FrameProcessor):
     def __init__(self, matcher: WakeMatcher, *, required: Callable[[], bool] | None = None,
-                 followup_s: float = 8.0, clock: Callable[[], float] = time.monotonic, **kwargs) -> None:
+                 followup_s: float = 8.0, clock: Callable[[], float] = time.monotonic,
+                 ascil=None, **kwargs) -> None:
         super().__init__(**kwargs)
         self._matcher = matcher
         self._required = required or (lambda: True)
         self._followup_s = followup_s
         self._clock = clock
+        self._ascil = ascil
         self._bot_ended = float("-inf")
         self._armed_until = float("-inf")
         self._gated: bool | None = None            # decision taken when the current turn started
+        self._last_wake_text = ""
+        self._last_wake_at = float("-inf")
 
     def _needs_wake(self) -> bool:
         if not self._matcher or not self._required():
@@ -80,16 +84,29 @@ class WakeGate(FrameProcessor):
 
     async def _final(self, frame: TranscriptionFrame, direction: FrameDirection) -> None:
         gated, self._gated = self._turn_gated(), None
+        now = self._clock()
+        if (self._ascil is not None and self._last_wake_text
+                and now - self._last_wake_at <= self._followup_s
+                and self._ascil.is_feedback_cancel(frame.text)):
+            count = self._ascil.record_false_wake(self._last_wake_text)
+            log.info("wake_ascil_feedback count=%d", count)
+            self._last_wake_text = ""
         if not gated:
             await self.push_frame(frame, direction)
+            return
+        if self._ascil is not None and self._ascil.should_suppress(frame.text):
+            log.info("wake_ascil_suppress text=%r", frame.text)
+            await self.push_frame(WakeRejectedFrame(text=frame.text), direction)
             return
         ok, rest = self._matcher.match(frame.text)
         if not ok:
             log.info("wake_drop text=%r", frame.text)
             await self.push_frame(WakeRejectedFrame(text=frame.text), direction)
             return
+        self._last_wake_text = frame.text
+        self._last_wake_at = now
         if not rest:
-            self._armed_until = self._clock() + self._followup_s
+            self._armed_until = now + self._followup_s
         await self.push_frame(WakeDetectedFrame(text=rest), direction)
         if rest:
             await self.push_frame(dataclasses.replace(frame, text=rest), direction)

@@ -34,6 +34,7 @@ def test_last_fix_is_remembered_across_starts(tmp_path):
     assert _load_last_fix(path) == (10.912346, 78.701234)
     v = Vehicle(name="t", lat=37.0, lon=-122.0, place="x", battery_pct=80, range_full_mi=300, cabin_temp_f=70)
     feed = GpsFeed(Settings.load(tmp_path / "none.env"), v, lambda k, val: None, spec="gpsd")
+    assert (v.lat, v.lon) == (10.912346, 78.701234) and v.place == ""
     feed._to_sim()
     assert (v.lat, v.lon) == (10.912346, 78.701234)
     assert v.fix_state == "last"
@@ -359,3 +360,203 @@ async def _one_fix():
     from driveos.nav.gps import GpsFix
     yield GpsFix(10.8, 78.7, 0.0, None)
     await asyncio.sleep(3600)
+
+
+# ── stationary detection and position hold ──
+import math
+import random
+from dataclasses import dataclass
+
+from driveos.nav.gps import GpsFix
+
+KMH = 1 / 3.6
+LAT0, LON0 = 10.8000, 78.7000
+M_LAT = 1 / 111_320.0
+M_LON = 1 / (111_320.0 * math.cos(math.radians(LAT0)))
+
+
+@dataclass(frozen=True)
+class EpsFix(GpsFix):
+    eps: float | None = None
+
+
+def _metres(lat, lon):
+    return math.hypot((lat - LAT0) / M_LAT, (lon - LON0) / M_LON)
+
+
+def _feed(cfg=None):
+    clock = FakeClock()
+    v = vehicle()
+    feed = GpsFeed(Settings(cfg or {}), v, lambda k, p: None, spec="gpsd", clock=clock, sleep=clock.sleep)
+    return feed, v, clock
+
+
+def _push(feed, clock, fix):
+    clock.t += 1.0
+    feed._on_fix(fix)
+
+
+def _parked(rng, n, spikes, eps=None, jitter=25.0):
+    for _ in range(n):
+        spd = (rng.uniform(0, 20) if rng.random() < spikes else rng.uniform(0, 2)) * KMH
+        lat = LAT0 + rng.uniform(-jitter, jitter) * M_LAT
+        lon = LON0 + rng.uniform(-jitter, jitter) * M_LON
+        if eps is None:
+            yield GpsFix(lat, lon, spd, None, accuracy_m=25.0)
+        else:
+            yield EpsFix(lat, lon, spd, None, accuracy_m=25.0, eps=eps)
+
+
+def test_noisy_stationary_reports_zero_speed_park_and_a_held_position():
+    rng = random.Random(7)
+    feed, v, clock = _feed()
+    for fix in _parked(rng, 200, spikes=0.2):
+        _push(feed, clock, fix)
+        assert v.speed_mps == 0.0 and feed.gear == "P"
+        if clock.t >= 20:
+            assert _metres(v.lat, v.lon) < 15.0
+
+
+def test_speed_error_larger_than_speed_forces_stationary_even_with_wild_speeds():
+    rng = random.Random(3)
+    feed, v, clock = _feed()
+    for fix in _parked(rng, 200, spikes=1.0, eps=195 * KMH):
+        _push(feed, clock, fix)
+        assert v.speed_mps == 0.0 and feed.gear == "P"
+        if clock.t >= 20:
+            assert _metres(v.lat, v.lon) < 15.0
+
+
+def _drive(feed, clock, n, kmh, lat0=LAT0):
+    out = []
+    for i in range(n):
+        lat = lat0 + (i + 1) * kmh * KMH * M_LAT
+        _push(feed, clock, GpsFix(lat, LON0, kmh * KMH, 0.0, accuracy_m=5.0))
+        out.append((feed.vehicle.lat, feed.vehicle.speed_mps))
+    return out
+
+
+def test_a_real_drive_passes_through_within_three_fixes_and_gear_goes_to_drive():
+    feed, _v, clock = _feed()
+    for _ in range(6):
+        _push(feed, clock, GpsFix(LAT0, LON0, 0.0, None, accuracy_m=5.0))
+    assert feed._still.stationary
+    out = _drive(feed, clock, 8, 40.0)
+    lat3, spd3 = out[2]
+    assert spd3 == pytest.approx(40 * KMH)
+    assert lat3 == pytest.approx(LAT0 + 3 * 40 * KMH * M_LAT)
+    assert not feed._still.stationary
+    assert feed.gear == "D"
+
+
+def test_stop_go_stop_hysteresis():
+    feed, v, clock = _feed()
+    _drive(feed, clock, 10, 30.0)
+    assert not feed._still.stationary
+    # one low sample while moving does not stop the car
+    _push(feed, clock, GpsFix(LAT0 + 0.001, LON0, 0.0, 0.0, accuracy_m=5.0))
+    assert not feed._still.stationary and v.speed_mps > 0
+    for _ in range(8):
+        _push(feed, clock, GpsFix(LAT0 + 0.001, LON0, 0.1 * KMH, 0.0, accuracy_m=5.0))
+    assert feed._still.stationary and v.speed_mps == 0.0
+    # one spike while stopped does not start it
+    _push(feed, clock, GpsFix(LAT0 + 0.001, LON0, 30 * KMH, 0.0, accuracy_m=5.0))
+    assert feed._still.stationary and v.speed_mps == 0.0
+    _drive(feed, clock, 4, 30.0, lat0=LAT0 + 0.001)
+    assert not feed._still.stationary and v.speed_mps > 0
+    for _ in range(10):
+        _push(feed, clock, GpsFix(LAT0 + 0.002, LON0, 0.0, 0.0, accuracy_m=5.0))
+    assert feed._still.stationary and feed.gear == "P"
+
+
+def test_gear_does_not_flip_on_a_single_sample():
+    from driveos.nav.gps import GearInference
+    g = GearInference()
+    t = 0.0
+    for spd in (0, 0, 9.0, 0, 0, 0):
+        t += 1.0
+        assert g.update(spd, t) == "P"
+    for spd in (9.0, 9.0, 9.0):
+        t += 1.0
+        g.update(spd, t)
+    assert g.gear == "D"
+    t += 1.0
+    assert g.update(0.0, t) == "D"
+
+
+def test_held_position_follows_a_real_relocation_beyond_the_limit():
+    feed, v, clock = _feed()
+    for _ in range(10):
+        _push(feed, clock, GpsFix(LAT0, LON0, 0.0, None, accuracy_m=5.0))
+    far = LAT0 + 100 * M_LAT
+    for _ in range(40):
+        _push(feed, clock, GpsFix(far, LON0, 0.0, None, accuracy_m=5.0))
+    assert abs(v.lat - far) / M_LAT < 15.0
+
+
+def test_fix_without_speed_and_the_sim_feed_pass_through():
+    feed, v, clock = _feed()
+    _push(feed, clock, GpsFix(LAT0 + 0.0003, LON0, None, None, accuracy_m=5.0))
+    assert v.lat == LAT0 + 0.0003
+    sim = GpsFeed(Settings({}), vehicle(), lambda k, p: None, spec="sim")
+    sim.start()
+    assert sim.vehicle.fix_state == "sim" and (sim.vehicle.lat, sim.vehicle.lon) == (37.0, -122.0)
+
+
+def test_cold_start_spike_is_zeroed_from_the_first_fix():
+    feed, v, clock = _feed()
+    _push(feed, clock, GpsFix(LAT0, LON0, 20 * KMH, None, accuracy_m=25.0))
+    assert v.speed_mps == 0.0 and (v.lat, v.lon) == (LAT0, LON0)
+    feed._still.reset()
+    _push(feed, clock, GpsFix(LAT0, LON0, 15 * KMH, None, accuracy_m=25.0))
+    assert v.speed_mps == 0.0
+
+
+def test_weak_accuracy_needs_five_fast_fixes_to_leave_stationary():
+    feed, v, clock = _feed()
+    for i in range(4):
+        _push(feed, clock, GpsFix(LAT0 + i * 1e-3, LON0, 40 * KMH, 0.0, accuracy_m=25.0))
+        assert v.speed_mps == 0.0
+    _push(feed, clock, GpsFix(LAT0 + 5e-3, LON0, 40 * KMH, 0.0, accuracy_m=25.0))
+    assert v.speed_mps == pytest.approx(40 * KMH)
+
+
+def test_a_fix_without_speed_keeps_the_hold():
+    feed, v, clock = _feed()
+    for _ in range(12):
+        _push(feed, clock, GpsFix(LAT0, LON0, 0.0, None, accuracy_m=5.0))
+    _push(feed, clock, GpsFix(LAT0 + 20 * M_LAT, LON0, None, None, accuracy_m=5.0))
+    assert feed._still.stationary and _metres(v.lat, v.lon) < 1.0
+
+
+def test_parked_car_with_wild_speeds_and_weak_accuracy_stays_parked():
+    rng = random.Random(11)
+    feed, v, clock = _feed()
+    moving = 0
+    for i in range(300):
+        _push(feed, clock, GpsFix(LAT0 + rng.uniform(-25, 25) * M_LAT, LON0 + rng.uniform(-25, 25) * M_LON,
+                                  rng.uniform(0, 40) * KMH, None, accuracy_m=27.0))
+        moving += not feed._still.stationary
+        if i >= 20:
+            assert _metres(v.lat, v.lon) < 15.0
+    assert moving / 300 < 0.01
+
+
+def _pull_away(kmh, accuracy):
+    feed, _v, clock = _feed()
+    for _ in range(15):
+        _push(feed, clock, GpsFix(LAT0, LON0, 0.0, None, accuracy_m=accuracy))
+    for n in range(1, 80):
+        _push(feed, clock, GpsFix(LAT0 + n * kmh * KMH * M_LAT, LON0, kmh * KMH, 0.0, accuracy_m=accuracy))
+        if not feed._still.stationary:
+            return n
+    return None
+
+
+def test_pull_away_at_weak_accuracy_is_detected_within_ten_fixes():
+    assert _pull_away(30.0, 27.0) <= 10
+
+
+def test_slow_creep_is_detected_eventually():
+    assert _pull_away(8.0, 27.0) <= 40
+    assert _pull_away(8.0, 5.0) <= 12

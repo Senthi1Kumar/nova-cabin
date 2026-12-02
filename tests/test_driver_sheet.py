@@ -107,7 +107,7 @@ def test_driver_sheet_state_roundtrip(tmp_path):
     run(eng.action_handlers["driver_close"]({}))
     assert {k for k, _ in eng.events} == {"driver"}
     opened, tabbed, closed = eng.events[1][1], eng.events[3][1], eng.events[-1][1]
-    assert opened["open"] is True and opened["tab"] == "voice"
+    assert opened["open"] is True and opened["tab"] == "profile"
     assert tabbed["open"] is True and tabbed["tab"] == "cards"
     assert closed["open"] is False
 
@@ -224,6 +224,51 @@ def test_memory_tab_uses_engine_memory_forget_one_and_all_confirmed(tmp_path):
     run(eng.action_handlers["driver_confirm"]({}))
     assert eng.memory.profile.all_forgotten and eng.memory.purged
     assert eng.events[-1][1]["state"]["memory"]["fields"] == []
+
+
+def test_model_select_sets_the_choice_in_memory_only(tmp_path, monkeypatch):
+    from cabin.config import Settings
+    for key in ("LLM_MODEL", "LLM_MODEL_CHOICES", "STT_PROVIDER", "WAKE_WORD"):
+        monkeypatch.delenv(key, raising=False)
+    env = tmp_path / ".env"
+    env.write_text("LLM_MODEL=alpha\nLLM_MODEL_CHOICES=alpha, beta\nSTT_PROVIDER=nemotron\nWAKE_WORD=\n")
+    before = env.read_bytes()
+    eng, _sheet, _w = make(tmp_path)
+    eng.cfg = Settings.load(env)
+    run(eng.action_handlers["driver_open"]({}))
+    models = eng.events[-1][1]["state"]["models"]
+    assert models["choices"] == ["alpha", "beta"] and models["current"] == "alpha"
+    assert models["stt_provider"] == "nemotron" and models["wake"] == ""
+    run(eng.action_handlers["driver_model_select"]({"model": "beta"}))
+    assert eng.cfg.get("LLM_MODEL") == "beta"
+    assert env.read_bytes() == before
+    run(eng.action_handlers["driver_model_select"]({"model": "../nope"}))
+    assert eng.cfg.get("LLM_MODEL") == "beta"
+
+
+def test_sheet_state_never_contains_the_full_email(tmp_path):
+    import json
+    eng, sheet, _w = make(tmp_path)
+
+    class Google:
+        def status(self, pid):
+            return {"connected": True, "email": "asha@elevatics.ai"}
+
+        def services(self, pid):
+            return {"calendar": {"granted": True, "enabled": True, "needs_permission": False}}
+
+    class Profiles:
+        def all(self):
+            return [{"id": "asha", "name": "Asha", "role": "driver", "phone_last4": "",
+                     "phone_masked": "", "face_id": ""}]
+
+    eng.google = Google()
+    sheet.profiles = Profiles()
+    sheet.change = SimpleNamespace(state=lambda: {"stage": "idle"})
+    run(eng.action_handlers["driver_open"]({}))
+    state = eng.events[-1][1]
+    assert "asha@elevatics.ai" not in json.dumps(state)
+    assert state["state"]["profile"]["items"][0]["google"]["email"] == "a…@elevatics.ai"
 
 
 def test_memory_tab_unavailable_without_engine_memory(tmp_path):

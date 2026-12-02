@@ -1,0 +1,181 @@
+{
+ "now": "2026-03-02T07:30:00+01:00",
+ "eta_min": 15,
+ "items": [
+  {
+   "id": "m20-01",
+   "source": "calendar",
+   "title": "Design review 20.1",
+   "who": "Priya Nair",
+   "when": "2026-03-02T08:53:00+01:00",
+   "snippet": "Agenda attached",
+   "label": {
+    "u": 3,
+    "i": 3,
+    "r": 0.1,
+    "b": 0.9
+   }
+  },
+  {
+   "id": "m20-02",
+   "source": "tasks",
+   "title": "Submit travel form 20.2",
+   "who": "",
+   "when": "2026-03-02T10:30:00+01:00",
+   "snippet": "Due today",
+   "label": {
+    "u": 2,
+    "i": 3,
+    "r": 0.0,
+    "b": 0.6
+   }
+  },
+  {
+   "id": "m20-03",
+   "source": "gmail",
+   "title": "Contract draft waiting on you 20.3",
+   "who": "Priya Nair",
+   "when": "2026-03-02T04:30:00+01:00",
+   "snippet": "Please confirm when you can",
+   "label": {
+    "u": 3,
+    "i": 3,
+    "r": 0.95,
+    "b": 0.5
+   }
+  },
+  {
+   "id": "m20-04",
+   "source": "chat",
+   "title": "ping me when you are in the car 20.4",
+   "who": "Hana Kim",
+   "when": "2026-03-02T06:50:00+01:00",
+   "snippet": "Waiting on you",
+   "label": {
+    "u": 3,
+    "i": 2,
+    "r": 0.9,
+    "b": 0.7
+   }
+  },
+  {
+   "id": "m20-05",
+   "source": "gmail",
+   "title": "Need your sign-off before noon 20.5",
+   "who": "Tom Becker",
+   "when": "2026-03-02T02:30:00+01:00",
+   "snippet": "Deadline is today",
+   "label": {
+    "u": 2,
+    "i": 3,
+    "r": 0.8,
+    "b": 0.4
+   }
+  },
+  {
+   "id": "m20-06",
+   "source": "calendar",
+   "title": "Optional town hall 20.6",
+   "who": "Marc Dubois",
+   "when": "2026-03-02T15:30:00+01:00",
+   "snippet": "Optional",
+   "label": {
+    "u": 0,
+    "i": 1,
+    "r": 0.0,
+    "b": 0.0
+   }
+  },
+  {
+   "id": "m20-07",
+   "source": "calendar",
+   "title": "Social hour 20.7",
+   "who": "Omar Haddad",
+   "when": "2026-03-02T15:30:00+01:00",
+   "snippet": "Optional",
+   "label": {
+    "u": 0,
+    "i": 1,
+    "r": 0.0,
+    "b": 0.0
+   }
+  },
+  {
+   "id": "m20-08",
+   "source": "tasks",
+   "title": "Rename old folders 20.8",
+   "who": "",
+   "when": null,
+   "snippet": "",
+   "label": {
+    "u": 1,
+    "i": 0,
+    "r": 0.0,
+    "b": 0.0
+   }
+  },
+  {
+   "id": "m20-09",
+   "source": "tasks",
+   "title": "Rename old folders 20.9",
+   "who": "",
+   "when": null,
+   "snippet": "",
+   "label": {
+    "u": 1,
+    "i": 0,
+    "r": 0.0,
+    "b": 0.0
+   }
+  },
+  {
+   "id": "m20-10",
+   "source": "gmail",
+   "title": "Cafeteria menu for next week 20.10",
+   "who": "Marc Dubois",
+   "when": "2026-03-01T19:30:00+01:00",
+   "snippet": "Nothing needed",
+   "label": {
+    "u": 0,
+    "i": 0,
+    "r": 0.0,
+    "b": 0.0
+   }
+  },
+  {
+   "id": "m20-11",
+   "source": "gmail",
+   "title": "Cafeteria menu for next week 20.11",
+   "who": "Hana Kim",
+   "when": "2026-03-01T19:30:00+01:00",
+   "snippet": "Nothing needed",
+   "label": {
+    "u": 0,
+    "i": 0,
+    "r": 0.0,
+    "b": 0.0
+   }
+  },
+  {
+   "id": "m20-12",
+   "source": "chat",
+   "title": "lol nice 20.12",
+   "who": "Ines Costa",
+   "when": "2026-03-01T22:30:00+01:00",
+   "snippet": "",
+   "label": {
+    "u": 0,
+    "i": 0,
+    "r": 0.1,
+    "b": 0.0
+   }
+  }
+ ],
+ "expected_top5": [
+  "m20-01",
+  "m20-02",
+  "m20-03",
+  "m20-04",
+  "m20-05"
+ ]
+}

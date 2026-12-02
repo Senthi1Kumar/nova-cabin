@@ -69,13 +69,25 @@ class PaymentFlow(Flow):
     async def choose(self, method: str) -> None:
         """Approval with ``method``: ``method`` node, then the verification runs in the background."""
         co = self.co
-        if co.task is not None and not co.task.done():
+        if (co.approving or co.closed or (co.task is not None and not co.task.done())
+                or co.stage in ("verifying", "capturing", "done")):
             await self.pay.say("I'm already checking. One moment.")
             return
-        await self.rt.goto(node(METHOD))
-        co.task = asyncio.ensure_future(self._run(method))
+        co.approving = True                    # taken before the first await: a second approval cannot pass the check
+        try:
+            await self.rt.goto(node(METHOD))
+            co.task = asyncio.ensure_future(self._run(method))
+        except BaseException:
+            co.approving = False
+            raise
 
     async def _run(self, method: str) -> None:
+        try:
+            await self._verify_and_capture(method)
+        finally:
+            self.co.approving = False
+
+    async def _verify_and_capture(self, method: str) -> None:
         rt, pay, co = self.rt, self.pay, self.co
         await rt.goto(node(VERIFY))
         result, detail, counts = await pay._run_verifier(co, method)

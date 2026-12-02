@@ -145,6 +145,60 @@ def place_rule(clause: str, tools: dict[str, set[str]]) -> ToolCall | None:
     return ToolCall(name, args)
 
 
+_DEFROST_RE = re.compile(r"\bdefrost(?:er)?\b", re.IGNORECASE)
+_SUNROOF_RE = re.compile(r"\bsun\s?roof\b", re.IGNORECASE)
+_WINDOW_RE = re.compile(r"\b(driver|passenger)?\s*windows?\b", re.IGNORECASE)
+_LOW_BEAM_RE = re.compile(r"\b(?:low\s+beams?|headlights?|head\s+lights?)\b", re.IGNORECASE)
+_HAZARD_RE = re.compile(r"\bhazard(?:\s+lights?)?\b", re.IGNORECASE)
+_SEAT_HEAT_RE = re.compile(r"\bseat\s+heat(?:er|ing)?\b", re.IGNORECASE)
+_DIAG_RE = re.compile(
+    r"\b(?:tire\s+pressures?|tyre\s+pressures?|battery\s+(?:level|soc|charge|range)|"
+    r"range\s+left|check\s+(?:diagnostics|tires|tyres|dtcs?))\b",
+    re.IGNORECASE,
+)
+_OFF_RE = re.compile(r"\b(?:off|disable|deactivate|stop|close|shut)\b", re.IGNORECASE)
+_ON_RE = re.compile(r"\b(?:on|enable|activate|start|open|vent|crack)\b", re.IGNORECASE)
+_SEAT_LVL_RE = re.compile(r"\b(?:level|to)\s*([0-3])\b")
+
+
+def vss_rule(clause: str, tools: dict[str, set[str]]) -> ToolCall | None:
+    """Deterministic local VSS commands executed without a cloud LLM round-trip."""
+    if _DIAG_RE.search(clause) and "vss_diagnostics" in tools:
+        return ToolCall("vss_diagnostics", {})
+    if _DEFROST_RE.search(clause) and "vss_set_hvac" in tools:
+        if _OFF_RE.search(clause) and not _ON_RE.search(clause):
+            return ToolCall("vss_set_hvac", {"defrost": False})
+        if _ON_RE.search(clause) or "front defrost" in clause.lower():
+            return ToolCall("vss_set_hvac", {"defrost": True})
+    if _SUNROOF_RE.search(clause) and "vss_set_aperture" in tools:
+        if _OFF_RE.search(clause):
+            return ToolCall("vss_set_aperture", {"target": "sunroof", "position": 0})
+        if "vent" in clause.lower() or "crack" in clause.lower():
+            return ToolCall("vss_set_aperture", {"target": "sunroof", "position": 20})
+        if _ON_RE.search(clause):
+            return ToolCall("vss_set_aperture", {"target": "sunroof", "position": 100})
+    m_win = _WINDOW_RE.search(clause)
+    if m_win and "vss_set_aperture" in tools:
+        target = "passenger_window" if (m_win.group(1) or "").lower() == "passenger" else "driver_window"
+        if _OFF_RE.search(clause):
+            return ToolCall("vss_set_aperture", {"target": target, "position": 0})
+        if _ON_RE.search(clause):
+            return ToolCall("vss_set_aperture", {"target": target, "position": 100})
+    if _HAZARD_RE.search(clause) and "vss_set_lights" in tools:
+        return ToolCall("vss_set_lights", {"hazard": not (_OFF_RE.search(clause) and not _ON_RE.search(clause))})
+    if _LOW_BEAM_RE.search(clause) and "vss_set_lights" in tools:
+        return ToolCall("vss_set_lights", {"low_beam": not (_OFF_RE.search(clause) and not _ON_RE.search(clause))})
+    if _SEAT_HEAT_RE.search(clause) and "vss_set_hvac" in tools:
+        if _OFF_RE.search(clause):
+            return ToolCall("vss_set_hvac", {"driver_seat_heat": 0})
+        m_lvl = _SEAT_LVL_RE.search(clause.lower())
+        if m_lvl:
+            return ToolCall("vss_set_hvac", {"driver_seat_heat": int(m_lvl.group(1))})
+        if _ON_RE.search(clause):
+            return ToolCall("vss_set_hvac", {"driver_seat_heat": 2})
+    return None
+
+
 class Planner:
     def __init__(self, engine) -> None:
         self.engine = engine
@@ -174,6 +228,8 @@ class Planner:
         actions: list[ToolCall] = []
         for p in parts:
             call = climate_rule(p, metric, current)
+            if not call:
+                call = vss_rule(p, tools)
             if not call and len(parts) > 1:
                 call = place_rule(p, tools)
             if call:

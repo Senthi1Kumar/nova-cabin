@@ -1,0 +1,181 @@
+{
+ "now": "2026-03-14T07:30:00+01:00",
+ "eta_min": 30,
+ "items": [
+  {
+   "id": "m12-01",
+   "source": "calendar",
+   "title": "Design review 12.1",
+   "who": "Priya Nair",
+   "when": "2026-03-14T08:52:00+01:00",
+   "snippet": "Agenda attached",
+   "label": {
+    "u": 3,
+    "i": 3,
+    "r": 0.1,
+    "b": 0.9
+   }
+  },
+  {
+   "id": "m12-02",
+   "source": "tasks",
+   "title": "Finish release notes 12.2",
+   "who": "",
+   "when": "2026-03-14T11:30:00+01:00",
+   "snippet": "Due today",
+   "label": {
+    "u": 2,
+    "i": 3,
+    "r": 0.0,
+    "b": 0.6
+   }
+  },
+  {
+   "id": "m12-03",
+   "source": "gmail",
+   "title": "Can you cover the demo today 12.3",
+   "who": "Lena Fischer",
+   "when": "2026-03-14T04:30:00+01:00",
+   "snippet": "Please confirm when you can",
+   "label": {
+    "u": 3,
+    "i": 3,
+    "r": 0.95,
+    "b": 0.5
+   }
+  },
+  {
+   "id": "m12-04",
+   "source": "chat",
+   "title": "ping me when you are in the car 12.4",
+   "who": "Priya Nair",
+   "when": "2026-03-14T06:50:00+01:00",
+   "snippet": "Waiting on you",
+   "label": {
+    "u": 3,
+    "i": 2,
+    "r": 0.9,
+    "b": 0.7
+   }
+  },
+  {
+   "id": "m12-05",
+   "source": "gmail",
+   "title": "Can you cover the demo today 12.5",
+   "who": "Omar Haddad",
+   "when": "2026-03-14T02:30:00+01:00",
+   "snippet": "Deadline is today",
+   "label": {
+    "u": 2,
+    "i": 3,
+    "r": 0.8,
+    "b": 0.4
+   }
+  },
+  {
+   "id": "m12-06",
+   "source": "calendar",
+   "title": "Coffee chat 12.6",
+   "who": "Omar Haddad",
+   "when": "2026-03-14T16:30:00+01:00",
+   "snippet": "Optional",
+   "label": {
+    "u": 0,
+    "i": 1,
+    "r": 0.0,
+    "b": 0.0
+   }
+  },
+  {
+   "id": "m12-07",
+   "source": "calendar",
+   "title": "Social hour 12.7",
+   "who": "Arjun Mehta",
+   "when": "2026-03-14T16:30:00+01:00",
+   "snippet": "Optional",
+   "label": {
+    "u": 0,
+    "i": 1,
+    "r": 0.0,
+    "b": 0.0
+   }
+  },
+  {
+   "id": "m12-08",
+   "source": "tasks",
+   "title": "Tidy shared drive 12.8",
+   "who": "",
+   "when": null,
+   "snippet": "",
+   "label": {
+    "u": 1,
+    "i": 0,
+    "r": 0.0,
+    "b": 0.0
+   }
+  },
+  {
+   "id": "m12-09",
+   "source": "tasks",
+   "title": "Rename old folders 12.9",
+   "who": "",
+   "when": null,
+   "snippet": "",
+   "label": {
+    "u": 1,
+    "i": 0,
+    "r": 0.0,
+    "b": 0.0
+   }
+  },
+  {
+   "id": "m12-10",
+   "source": "gmail",
+   "title": "Newsletter: office plants 12.10",
+   "who": "Marc Dubois",
+   "when": "2026-03-13T19:30:00+01:00",
+   "snippet": "Nothing needed",
+   "label": {
+    "u": 0,
+    "i": 0,
+    "r": 0.0,
+    "b": 0.0
+   }
+  },
+  {
+   "id": "m12-11",
+   "source": "gmail",
+   "title": "Parking lot repainting notice 12.11",
+   "who": "Marc Dubois",
+   "when": "2026-03-13T19:30:00+01:00",
+   "snippet": "Nothing needed",
+   "label": {
+    "u": 0,
+    "i": 0,
+    "r": 0.0,
+    "b": 0.0
+   }
+  },
+  {
+   "id": "m12-12",
+   "source": "chat",
+   "title": "thanks, no rush 12.12",
+   "who": "Priya Nair",
+   "when": "2026-03-13T22:30:00+01:00",
+   "snippet": "",
+   "label": {
+    "u": 0,
+    "i": 0,
+    "r": 0.1,
+    "b": 0.0
+   }
+  }
+ ],
+ "expected_top5": [
+  "m12-01",
+  "m12-02",
+  "m12-03",
+  "m12-04",
+  "m12-05"
+ ]
+}

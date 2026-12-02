@@ -415,7 +415,7 @@ class Player:
     one clock that does not jitter with callback timing.
     """
 
-    def __init__(self, device=None) -> None:
+    def __init__(self, device=None, *, preroll_ms: float | None = None) -> None:
         self._lock = threading.Lock()
         self._buf: collections.deque[np.ndarray] = collections.deque()
         self._queued = 0               # samples (device rate) waiting
@@ -439,10 +439,13 @@ class Player:
         self._paused_at = 0.0
         self._clock: Callable[[], float] = time.monotonic
         self._closed = False
-        try:
-            self.preroll_s = max(0.0, float(os.environ.get("TTS_PREROLL_MS", "400"))) / 1000.0
-        except ValueError:
-            self.preroll_s = 0.4
+        if preroll_ms is not None:
+            self.preroll_s = max(0.0, float(preroll_ms)) / 1000.0
+        else:
+            try:
+                self.preroll_s = max(0.0, float(os.environ.get("TTS_PREROLL_MS", "400"))) / 1000.0
+            except ValueError:
+                self.preroll_s = 0.4
         self._holding = False          # a fresh run waits for `preroll_s` of audio so slow first chunks cannot starve it
         self._hold_deadline = 0.0
         self._fade_in_pos: int | None = 0   # samples of the fade-in already applied; None = no fade pending

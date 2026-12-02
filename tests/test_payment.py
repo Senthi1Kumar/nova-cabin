@@ -346,13 +346,13 @@ async def test_no_pan_in_state_or_logs(home, caplog):
     assert "tok_" not in blob
 
 
-def test_bridge_falls_back_to_sim_without_devices(home, monkeypatch):
+def test_bridge_does_not_fall_back_to_sim_without_devices(home, monkeypatch):
     from driveos.biometrics import factory
     monkeypatch.setattr(factory, "build_voice_first", lambda cfg, **kw: (None, "no enrollment"))
     monkeypatch.setattr(factory, "build_face_first", lambda cfg, **kw: None)
     b = VerifierBridge(home, simulated=False, step_s=0.01)
     b._build()
-    assert b.simulated is True
+    assert b.simulated is False and b._sim is None and b.unavailable
 
 
 @arun

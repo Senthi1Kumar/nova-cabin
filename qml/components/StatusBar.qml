@@ -17,7 +17,25 @@ Item {
     property bool gpsEnabled: true
     property var notice: ({})
     property string noticeCode: ""
+    property var presence: ({})
     property bool noticeOpen: false
+    readonly property bool presenceOn: {
+        var p = root.presence || {}
+        var state = String(p.state || "")
+        return state !== "" || p.camera === true || p.camera === false
+    }
+    readonly property color presenceColor: {
+        var p = root.presence || {}
+        if (p.state === "spoof")
+            return Theme.alert
+        if (p.camera === false)
+            return Theme.textFaint
+        return Theme.action
+    }
+    readonly property real presenceOpacity: {
+        var p = root.presence || {}
+        return (p.state !== "spoof" && p.camera === false) ? 0.45 : 1.0
+    }
     readonly property bool hasNotice: noticeCode !== ""
     onHasNoticeChanged: noticeOpen = hasNotice
     height: Theme.statusH
@@ -37,6 +55,46 @@ Item {
         }
         Text { text: root.driverName; color: Theme.text; font.family: Theme.family
                font.pixelSize: Theme.fsStatus; anchors.verticalCenter: parent.verticalCenter }
+        Item {
+            id: presenceChip
+            objectName: "presenceChip"
+            visible: root.presenceOn
+            width: 60
+            height: 60
+            anchors.verticalCenter: parent.verticalCenter
+            Rectangle {
+                width: 52
+                height: 36
+                radius: 18
+                anchors.centerIn: parent
+                color: Qt.rgba(0.55, 0.62, 0.78, 0.16)
+                border.width: 1
+                border.color: Theme.hairline
+                Icon {
+                    objectName: "presenceCamIcon"
+                    anchors.centerIn: parent
+                    name: "camera"
+                    size: 20
+                    color: root.presenceColor
+                    opacity: root.presenceOpacity
+                }
+                Rectangle {
+                    visible: root.presence && root.presence.camera === false && root.presence.state !== "spoof"
+                    width: 26
+                    height: 2
+                    radius: 1
+                    anchors.centerIn: parent
+                    rotation: -45
+                    color: Theme.textFaint
+                }
+            }
+            MouseArea {
+                objectName: "presenceCamToggle"
+                anchors.fill: parent
+                function press() { assistant.actionTriggered("camera_toggle", ({})) }
+                onClicked: press()
+            }
+        }
         Rectangle {          // simulation badge (+ tour progress)
             visible: root.simulation
             anchors.verticalCenter: parent.verticalCenter

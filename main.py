@@ -104,6 +104,14 @@ def use_local_display(cfg) -> None:
     logging.getLogger("main").info("display: %s (local desktop)", sock.name)
 
 
+def sim_flags(args, cfg) -> tuple[bool, bool]:
+    """``(simulate, explicit_sim)``. ``simulate`` runs the offline brain, maps and tour (``--sim``, ``--demo``,
+    ``SIMULATION``, or no LLM key). ``explicit_sim`` is ``--sim`` alone: only it simulates the payment verifier
+    and the GPS feed."""
+    simulate = bool(args.sim or args.demo or cfg.flag("SIMULATION") or cfg.llm() is None)
+    return simulate, bool(args.sim)
+
+
 def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--sim", action="store_true", help="simulation mode: offline providers, no API keys")
@@ -143,7 +151,7 @@ def main() -> int:
 
     ctrl = AssistantController(app)
     no_llm = cfg.llm() is None
-    simulate = args.sim or args.demo or cfg.flag("SIMULATION") or no_llm
+    simulate, explicit_sim = sim_flags(args, cfg)
     autopilot = args.autopilot if args.autopilot is not None else \
         (args.demo or (no_llm and not args.sim and not cfg.flag("SIMULATION")) or cfg.flag("SIM_AUTOPILOT"))
     sim = runtime = None
@@ -159,7 +167,7 @@ def main() -> int:
         ctrl.apply("outside", "64°F")
     else:
         from cabin.runtime import Runtime
-        runtime = Runtime(cfg, cache_dir(), sim=simulate, autopilot=autopilot)
+        runtime = Runtime(cfg, cache_dir(), sim=simulate, autopilot=autopilot, explicit_sim=explicit_sim)
         if simulate:
             sim = SimControls(runtime)
         ctrl.lips = LipSyncDriver(ctrl, ctrl)

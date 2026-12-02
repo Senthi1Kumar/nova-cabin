@@ -137,10 +137,10 @@ def test_rule_action_error_is_reported_not_ledgered(brain):
     assert rig.eng.planner.ledger.seen("set_climate", {"temperature_f": 68})
 
 
-def test_engine_stop_awaits_closers():
+def test_engine_stop_awaits_closers(tmp_path):
     async def go():
         eng = Engine(Settings.load(ROOT / "tests" / "empty.env"), lambda k, v: None,
-                     Path.home() / ".cache" / "nova-cabin" / "test", sim=True)
+                     tmp_path, sim=True)
         order = []
 
         async def a():

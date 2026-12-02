@@ -19,8 +19,8 @@ MIN_CONFIDENCE = 0.5
 
 FILLERS = frozenset({"yet", "uh", "um", "hmm", "the", "a", "you", "and", "so", "uh-huh", "mm", "huh", "oh", "ah", "eh"})
 SHORT_COMMANDS = frozenset({
-    "yes", "no", "stop", "cancel", "okay", "ok", "approve", "back", "next", "one", "two", "three", "four", "five",
-    "six", "seven", "eight", "nine", "ten", "zero",
+    "yes", "yeah", "yep", "yup", "sure", "no", "nope", "nah", "confirm", "stop", "cancel", "okay", "ok", "approve",
+    "back", "next", "one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten", "zero",
 })
 SHORT_CONTENT = frozenset({"gas", "atm", "bar", "tea", "map", "car", "pay", "eat", "bus", "gym", "spa", "pub", "inn"})
 FUZZY = 0.84

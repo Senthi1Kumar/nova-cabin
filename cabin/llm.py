@@ -11,9 +11,11 @@ from __future__ import annotations
 
 import json
 import logging
-from typing import AsyncIterator
+from collections.abc import AsyncIterator
 
 import httpx
+
+from .guard import get_redactor
 
 log = logging.getLogger("llm")
 
@@ -23,16 +25,30 @@ class LLMError(RuntimeError):
 
 
 class ChatClient:
-    def __init__(self, http: httpx.AsyncClient, conf: dict) -> None:
+    def __init__(self, http: httpx.AsyncClient, conf: dict, cfg=None) -> None:
         self.http = http
+        self._cfg = cfg
         self.provider = conf["provider"]
         self.label = conf["label"]
         self.base = conf["base_url"]
         self.key = conf["api_key"]
-        self.model = conf["model"]
+        self._model = conf["model"]
         self.temperature = conf.get("temperature") or ""
         self.reasoning = conf.get("reasoning_effort") or ""
         self.usage_ok = self.provider != "anthropic"
+
+    @property
+    def model(self) -> str:
+        """The model for the next request: ``LLM_MODEL`` as the settings hold it now, else the one given at start."""
+        if self._cfg is not None:
+            conf = self._cfg.llm()
+            if conf and conf["provider"] == self.provider and conf.get("model"):
+                return conf["model"]
+        return self._model
+
+    @model.setter
+    def model(self, value: str) -> None:
+        self._model = value
 
     def _headers(self) -> dict:
         h = {"Authorization": f"Bearer {self.key}", "Content-Type": "application/json"}
@@ -42,7 +58,9 @@ class ChatClient:
         return h
 
     async def stream(self, messages: list[dict], tools: list[dict] | None = None) -> AsyncIterator[tuple]:
-        body: dict = {"model": self.model, "messages": messages, "stream": True}
+        red = get_redactor()
+        restore_text = red.stream_restorer()
+        body: dict = {"model": self.model, "messages": red.redact_messages(messages), "stream": True}
         if self.usage_ok:
             body["stream_options"] = {"include_usage": True}
         if tools:
@@ -84,7 +102,9 @@ class ChatClient:
                     for ch in chunk.get("choices", []):
                         delta = ch.get("delta") or {}
                         if delta.get("content"):
-                            yield ("text", delta["content"])
+                            text = restore_text(delta["content"])
+                            if text:
+                                yield ("text", text)
                         for tc in delta.get("tool_calls") or []:
                             i = tc.get("index")
                             if i is None:                 # some providers omit index (one call per chunk)
@@ -101,12 +121,16 @@ class ChatClient:
                         if ch.get("finish_reason"):
                             finish = ch["finish_reason"]
             break
+        tail = restore_text.flush()
+        if tail:
+            yield ("text", tail)
         if calls:
             out = []
             for i in sorted(calls):
                 c = calls[i]
                 if not c["id"]:
                     c["id"] = f"call_{i}"
+                c["arguments"] = red.restore_arguments(c["arguments"])
                 out.append(c)
             yield ("tool_calls", out)
         if usage:

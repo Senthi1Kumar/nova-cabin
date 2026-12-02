@@ -1,0 +1,181 @@
+{
+ "now": "2026-03-06T07:30:00+01:00",
+ "eta_min": 30,
+ "items": [
+  {
+   "id": "m24-01",
+   "source": "calendar",
+   "title": "Supplier call 24.1",
+   "who": "Priya Nair",
+   "when": "2026-03-06T08:21:00+01:00",
+   "snippet": "Agenda attached",
+   "label": {
+    "u": 3,
+    "i": 3,
+    "r": 0.1,
+    "b": 0.9
+   }
+  },
+  {
+   "id": "m24-02",
+   "source": "tasks",
+   "title": "Send slides to team 24.2",
+   "who": "",
+   "when": "2026-03-06T09:30:00+01:00",
+   "snippet": "Due today",
+   "label": {
+    "u": 2,
+    "i": 3,
+    "r": 0.0,
+    "b": 0.6
+   }
+  },
+  {
+   "id": "m24-03",
+   "source": "gmail",
+   "title": "Contract draft waiting on you 24.3",
+   "who": "Lena Fischer",
+   "when": "2026-03-06T04:30:00+01:00",
+   "snippet": "Please confirm when you can",
+   "label": {
+    "u": 3,
+    "i": 3,
+    "r": 0.95,
+    "b": 0.5
+   }
+  },
+  {
+   "id": "m24-04",
+   "source": "chat",
+   "title": "are you still joining the 10am? 24.4",
+   "who": "Lena Fischer",
+   "when": "2026-03-06T06:50:00+01:00",
+   "snippet": "Waiting on you",
+   "label": {
+    "u": 3,
+    "i": 2,
+    "r": 0.9,
+    "b": 0.7
+   }
+  },
+  {
+   "id": "m24-05",
+   "source": "gmail",
+   "title": "Can you cover the demo today 24.5",
+   "who": "Priya Nair",
+   "when": "2026-03-06T02:30:00+01:00",
+   "snippet": "Deadline is today",
+   "label": {
+    "u": 2,
+    "i": 3,
+    "r": 0.8,
+    "b": 0.4
+   }
+  },
+  {
+   "id": "m24-06",
+   "source": "calendar",
+   "title": "Learning hour 24.6",
+   "who": "Omar Haddad",
+   "when": "2026-03-06T16:30:00+01:00",
+   "snippet": "Optional",
+   "label": {
+    "u": 0,
+    "i": 1,
+    "r": 0.0,
+    "b": 0.0
+   }
+  },
+  {
+   "id": "m24-07",
+   "source": "calendar",
+   "title": "Team lunch 24.7",
+   "who": "Priya Nair",
+   "when": "2026-03-06T16:30:00+01:00",
+   "snippet": "Optional",
+   "label": {
+    "u": 0,
+    "i": 1,
+    "r": 0.0,
+    "b": 0.0
+   }
+  },
+  {
+   "id": "m24-08",
+   "source": "tasks",
+   "title": "Rename old folders 24.8",
+   "who": "",
+   "when": null,
+   "snippet": "",
+   "label": {
+    "u": 1,
+    "i": 0,
+    "r": 0.0,
+    "b": 0.0
+   }
+  },
+  {
+   "id": "m24-09",
+   "source": "tasks",
+   "title": "Update desk plant roster 24.9",
+   "who": "",
+   "when": null,
+   "snippet": "",
+   "label": {
+    "u": 1,
+    "i": 0,
+    "r": 0.0,
+    "b": 0.0
+   }
+  },
+  {
+   "id": "m24-10",
+   "source": "gmail",
+   "title": "FYI minor typo in the handbook 24.10",
+   "who": "Omar Haddad",
+   "when": "2026-03-05T19:30:00+01:00",
+   "snippet": "Nothing needed",
+   "label": {
+    "u": 0,
+    "i": 0,
+    "r": 0.0,
+    "b": 0.0
+   }
+  },
+  {
+   "id": "m24-11",
+   "source": "gmail",
+   "title": "FYI minor typo in the handbook 24.11",
+   "who": "Sofia Rossi",
+   "when": "2026-03-05T19:30:00+01:00",
+   "snippet": "Nothing needed",
+   "label": {
+    "u": 0,
+    "i": 0,
+    "r": 0.0,
+    "b": 0.0
+   }
+  },
+  {
+   "id": "m24-12",
+   "source": "chat",
+   "title": "fyi the printer moved 24.12",
+   "who": "Tom Becker",
+   "when": "2026-03-05T22:30:00+01:00",
+   "snippet": "",
+   "label": {
+    "u": 0,
+    "i": 0,
+    "r": 0.1,
+    "b": 0.0
+   }
+  }
+ ],
+ "expected_top5": [
+  "m24-01",
+  "m24-02",
+  "m24-03",
+  "m24-04",
+  "m24-05"
+ ]
+}

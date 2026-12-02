@@ -1,0 +1,35 @@
+[
+ {
+  "id": "founder_meeting",
+  "request": "Prep me for a meeting with the founder of Sarvam AI tomorrow.",
+  "fixture": "founder_meeting.json"
+ },
+ {
+  "id": "bakery_competitors",
+  "request": "My mother runs a home bakery in Coimbatore. Who are her competitors?",
+  "fixture": "bakery_competitors.json"
+ },
+ {
+  "id": "farmer_tractors",
+  "request": "Compare small tractors and subsidies for a farmer in Tamil Nadu.",
+  "fixture": "farmer_tractors.json"
+ },
+ {
+  "id": "ev_charging_rules",
+  "request": "What are the latest EV charging rules in India?",
+  "fixture": "ev_charging_rules.json"
+ },
+ {
+  "id": "on_device_speech",
+  "request": "Give me a brief on on-device speech models.",
+  "fixture": "on_device_speech.json"
+ },
+ {
+  "id": "farmer_tractors_steered",
+  "request": "Compare small tractors and subsidies for a farmer in Tamil Nadu.",
+  "fixture": "farmer_tractors_steered.json",
+  "steer": "focus on second-hand tractors",
+  "dropped": "Loans and financing",
+  "added": "Second-hand tractors"
+ }
+]

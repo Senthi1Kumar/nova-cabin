@@ -12,7 +12,9 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import statistics
 import time
+from collections import deque
 from collections.abc import Callable
 
 from driveos.config import LocationConfig
@@ -32,6 +34,96 @@ MIN_HEADING_SPEED_MPS = 1.0
 MIN_HEADING_MOVE_M = 5.0
 RETRY_PAUSE_S = 5.0
 SAVE_INTERVAL_S = 30.0
+KMH = 1 / 3.6
+STILL_WINDOW = 5
+STILL_RUN = 3
+NOISY_RUN = 5
+HOLD_MIN_M = 15.0
+HOLD_BUFFER = 30
+HOLD_SETTLE = 10
+
+
+class StillFilter:
+    """Tells a parked car from a moving one on noisy fixes, and holds the parked position steady.
+
+    A receiver between tall walls reports speed spikes and positions that wander tens of metres at a standstill.
+    The filter starts stationary, since a parked car is the default. Whenever the median speed of the last few fixes
+    is under ``still_kmh`` (or the receiver's own speed error, ``eps`` in m/s, exceeds the speed, when the fix carries
+    it) the reported speed is 0. It leaves the stationary state only after ``STILL_RUN`` fixes in a row above
+    ``move_kmh``, or ``NOISY_RUN`` when the fix accuracy is worse than ``noisy_m``, and returns to it after
+    ``STILL_RUN`` fixes in a row below the still threshold. Leaving also needs the median of the last
+    ``STILL_RUN`` positions to be more than ``max(HOLD_MIN_M, 2 * accuracy)`` from the hold. While stationary the position is the median of the fixes
+    since stopping: refined freely for the first ``HOLD_SETTLE`` fixes, then moved only when that median drifts
+    further than ``max(HOLD_MIN_M, 2 * accuracy)``. A fix without a speed is skipped for speed: it holds the position
+    when the filter has seen speeds and is stationary, and otherwise passes through.
+    """
+
+    def __init__(self, still_kmh: float = 3.0, move_kmh: float = 6.0, noisy_m: float = 15.0) -> None:
+        self.still_mps = still_kmh * KMH
+        self.move_mps = max(move_kmh, still_kmh) * KMH
+        self.noisy_m = noisy_m
+        self.reset()
+
+    def reset(self) -> None:
+        self.stationary = True
+        self._speeds: deque[float] = deque(maxlen=STILL_WINDOW)
+        self._points: deque[tuple[float, float]] = deque(maxlen=HOLD_BUFFER)
+        self._held: tuple[float, float] | None = None
+        self._stopped_fixes = 0
+        self._below = self._above = 0
+        self._seen_speed = False
+        self._recent: deque[tuple[float, float]] = deque(maxlen=STILL_RUN)
+
+    def _displaced(self, fix: GpsFix) -> bool:
+        """The median of the last few positions is clear of the hold by more than the position noise."""
+        if self._held is None or len(self._recent) < STILL_RUN:
+            return False
+        mid = (statistics.median(p[0] for p in self._recent), statistics.median(p[1] for p in self._recent))
+        limit = max(HOLD_MIN_M, 2.0 * (fix.accuracy_m or 0.0))
+        return haversine(GeoPoint(lat=self._held[0], lon=self._held[1]), GeoPoint(lat=mid[0], lon=mid[1])) > limit
+
+    def _hold(self, fix: GpsFix) -> tuple[float, float]:
+        self._points.append((fix.lat, fix.lon))
+        centre = (statistics.median(p[0] for p in self._points), statistics.median(p[1] for p in self._points))
+        limit = max(HOLD_MIN_M, 2.0 * (fix.accuracy_m or 0.0))
+        self._stopped_fixes += 1
+        if (self._held is None or self._stopped_fixes <= HOLD_SETTLE
+                or haversine(GeoPoint(lat=self._held[0], lon=self._held[1]),
+                             GeoPoint(lat=centre[0], lon=centre[1])) > limit):
+            self._held = centre
+        return self._held
+
+    def update(self, fix: GpsFix) -> tuple[float, float, float]:
+        """Filtered (lat, lon, speed_mps) for one fix."""
+        if fix.speed_mps is None:
+            if self.stationary and self._seen_speed:
+                lat, lon = self._hold(fix)
+                return lat, lon, 0.0
+            return fix.lat, fix.lon, 0.0
+        self._seen_speed = True
+        speed = max(float(fix.speed_mps), 0.0)
+        eps = getattr(fix, "eps", None)
+        noisy = eps is not None and eps > speed
+        self._speeds.append(speed)
+        self._recent.append((fix.lat, fix.lon))
+        median = statistics.median(self._speeds)
+        below = noisy or median < self.still_mps
+        weak = fix.accuracy_m is not None and fix.accuracy_m > self.noisy_m
+        above = speed > self.move_mps and not noisy
+        self._below = self._below + 1 if below else 0
+        self._above = self._above + 1 if above else 0
+        if (self.stationary and self._above >= (NOISY_RUN if weak else STILL_RUN)
+                and self._displaced(fix)):
+            self.stationary, self._held = False, None
+            self._points.clear()
+        elif not self.stationary and self._below >= STILL_RUN:
+            self.stationary, self._held, self._stopped_fixes = True, None, 0
+            self._points = deque(list(self._points)[-STILL_WINDOW + 1:], maxlen=HOLD_BUFFER)
+        if self.stationary:
+            lat, lon = self._hold(fix)
+            return lat, lon, 0.0
+        self._points.append((fix.lat, fix.lon))
+        return fix.lat, fix.lon, 0.0 if below else median
 
 
 def _last_fix_path():
@@ -99,7 +191,12 @@ class GpsFeed:
         saved = _load_last_fix(self._store) if self.spec.lower() != "sim" else None
         if saved is not None:
             self._home, self._home_place, self._fallback = saved, "", "last"
+            if self.enabled:
+                vehicle.lat, vehicle.lon = saved
+                vehicle.place = ""
         self._gear = GearInference()
+        self._still = StillFilter(cfg.num("GPS_STILL_KMH", 3.0), cfg.num("GPS_MOVE_KMH", 6.0),
+                                cfg.num("GPS_NOISY_M", 15.0))
         self._tasks: list[asyncio.Task] = []
         self._cons: asyncio.Task | None = None
         self._t0 = 0.0
@@ -153,6 +250,7 @@ class GpsFeed:
             return
         self._last_fix = None
         self._prev = None
+        self._still.reset()
         self._noted.clear()
         self.start()
 
@@ -222,8 +320,8 @@ class GpsFeed:
         now = self._clock()
         self._last_fix = now
         v = self.vehicle
-        here = GeoPoint(lat=fix.lat, lon=fix.lon)
-        speed = fix.speed_mps or 0.0
+        lat, lon, speed = self._still.update(fix)
+        here = GeoPoint(lat=lat, lon=lon)
         if fix.track is not None and speed >= MIN_HEADING_SPEED_MPS:
             v.heading = fix.track % 360
             self._prev = here
@@ -232,7 +330,7 @@ class GpsFeed:
         elif haversine(self._prev, here) >= MIN_HEADING_MOVE_M:
             v.heading = bearing(self._prev, here) % 360
             self._prev = here
-        v.lat, v.lon, v.speed_mps = fix.lat, fix.lon, speed
+        v.lat, v.lon, v.speed_mps = lat, lon, speed
         self.gear = self._gear.update(speed, now)
         self.source = self._cand_label or self.source
         self._last_obj = fix
@@ -257,6 +355,7 @@ class GpsFeed:
             v.place = self._home_place
         v.speed_mps = 0.0
         self._prev = None
+        self._still.reset()
         self._set_state(self._fallback)
 
     def _to_off(self) -> None:
@@ -266,6 +365,7 @@ class GpsFeed:
             v.place = self._sim_place
         v.speed_mps = 0.0
         self._prev = None
+        self._still.reset()
         self._set_state("sim")
 
     def _set_state(self, state: str) -> None:
@@ -291,6 +391,6 @@ class GpsFeed:
         self.emit("gps", {
             "fix_state": v.fix_state, "enabled": self.enabled,
             "badge": BADGES["off"] if not self.enabled else BADGES[v.fix_state], "lat": v.lat, "lon": v.lon,
-            "heading": v.heading, "speed_mps": v.speed_mps, "gear": self.gear, "source": self.source,
+            "heading": v.heading, "speed_mps": v.speed_mps, "stationary": self._still.stationary, "gear": self.gear, "source": self.source,
             "accuracy_m": fix.accuracy_m if fix else None, "satellites": fix.satellites if fix else None})
         self.emit("vehicle", v.snapshot())

@@ -1,11 +1,15 @@
 """``LLM_PIPELINE=pipecat``: the tool-call guarantee and the "can't do that" check, against the engine loop."""
 import asyncio
+import datetime as dt
 import json
 from types import SimpleNamespace
+from unittest import mock
+
+import pytest
 
 from pipecat.frames.frames import (FunctionCallsStartedFrame, LLMFullResponseEndFrame, LLMFullResponseStartFrame,
                                    LLMRunFrame, LLMTextFrame)
-from pipecat.tests.utils import SleepFrame, run_test
+from pipecat.tests.utils import run_test
 from respond_rig import ScriptedLLM, call, make_rig, run, said, text, tool_msgs
 
 from cabin.brain.guarantee import ASK_PLACE, LET_ME_TRY, NUDGE
@@ -23,11 +27,13 @@ async def found(name, args):
 def both(script, text_in, patch=None, tool=found, **kw):
     """The same scripted turn on the engine loop and on the Pipecat loop."""
     out = {}
+    clock = dt.datetime(2026, 1, 15, 9, 30, tzinfo=dt.timezone.utc)
     for kind in ("engine", "pipecat"):
         rig = make_rig(kind, llm=ScriptedLLM(*script), planner=True, schemas=SCHEMAS, run=tool, **kw)
         if patch:
             patch(rig)
-        run(rig.turn(text_in))
+        with mock.patch("cabin.tools.local_now", lambda v: clock):
+            run(rig.turn(text_in))
         out[kind] = rig
     return out["engine"], out["pipecat"]
 
@@ -76,6 +82,7 @@ def test_a_refusal_on_the_second_try_is_replaced_by_let_me_try_before_the_forced
     assert pipecat.messages[1]["content"] in (None, "")
 
 
+@pytest.mark.usefixtures("frozen_clock")
 def test_the_second_try_that_calls_a_tool_is_not_forced():
     engine, pipecat = both([[text("Hm.")], [text("Looking. "), call("find_places", {"query": "pharmacy"}, id="c5")],
                             [text("Found one.")]], FIND)
@@ -112,6 +119,7 @@ def test_a_chat_turn_streams_through_the_stage_without_waiting_for_the_round_to_
 
 
 # ── the first-sentence check (a turn the planner did not mark as needing a tool) ──
+@pytest.mark.usefixtures("frozen_clock")
 def test_a_refusal_with_no_tool_error_becomes_let_me_try_and_the_rules_call_runs():
     engine, pipecat = both([[text("I can't do that. Sorry about that.")], [text("Found one.")]], FIND, patch=not_needing)
     same(engine, pipecat)
@@ -132,6 +140,7 @@ def test_a_refusal_after_a_tool_error_is_allowed():
         assert said(rig) == ["I can't reach the places service right now."], kind
 
 
+@pytest.mark.usefixtures("frozen_clock")
 def test_zero_results_then_a_refusal_is_spoken_without_another_call():
     async def empty(name, args):
         return {"results": []}, None, None
@@ -221,5 +230,7 @@ def test_the_round_flag_decides_not_the_order_of_the_call_frames():
 
 def run_test_sync(guard, frames):
     async def go():
-        return await run_test(guard, frames_to_send=[frames[0], *frames[1:], SleepFrame(0.05)])
+        # EndFrame follows the data frames in order and the runner returns only once it has drained the stage, so
+        # no fixed sleep is needed; the start timeout is only an upper bound for a slow host.
+        return await run_test(guard, frames_to_send=frames, start_timeout=30.0)
     return asyncio.run(go())

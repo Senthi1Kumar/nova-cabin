@@ -119,9 +119,53 @@ class FrontendVADProcessor(VADProcessor):
         await super().push_frame(frame, direction)
 
     async def process_frame(self, frame: Frame, direction: FrameDirection) -> None:
-        if isinstance(frame, (CancelFrame, EndFrame)) and isinstance(self._analyzer, ResettableVAD):
-            self._analyzer.reset()          # before the base class tears the pipeline down
+        if isinstance(frame, (CancelFrame, EndFrame)):
+            if isinstance(self._analyzer, ResettableVAD):
+                self._analyzer.reset()          # before the base class tears the pipeline down
+            else:
+                ctx = getattr(self._analyzer, "_vad_ctx", None)
+                if ctx is not None:
+                    ctx.reset()
         await super().process_frame(frame, direction)
 
 
-__all__ = ["EnhancedVADAnalyzer", "Enhancer", "FrontendVADProcessor", "ResettableVAD", "SileroOnnxVADAnalyzer"]
+class ResettableAICVADAnalyzer(ResettableVAD):
+    """Wraps Pipecat's ``AICQuailVADAnalyzer`` so stream resets clear ``aic_sdk.VadContext``."""
+
+    def __init__(self, *, inner=None, **kwargs) -> None:
+        if inner is None:
+            from pipecat.audio.vad.aic_quail_vad import AICQuailVADAnalyzer
+            inner = AICQuailVADAnalyzer(**kwargs)
+        self._inner = inner
+        self._vad_ctx = getattr(inner, "_vad_ctx", None)
+        super().__init__(sample_rate=getattr(inner, "sample_rate", None) or SAMPLE_RATE, params=inner.params)
+
+    def set_sample_rate(self, sample_rate: int) -> None:
+        self._inner.set_sample_rate(sample_rate)
+        self._vad_ctx = getattr(self._inner, "_vad_ctx", None)
+        super().set_sample_rate(sample_rate)
+
+    def num_frames_required(self) -> int:
+        return self._inner.num_frames_required()
+
+    def voice_confidence(self, buffer: bytes) -> float:
+        return self._inner.voice_confidence(buffer)
+
+    def _reset_detector(self) -> None:
+        ctx = self._vad_ctx or getattr(self._inner, "_vad_ctx", None)
+        if ctx is not None:
+            ctx.reset()
+
+    async def cleanup(self) -> None:
+        await self._inner.cleanup()
+        await super().cleanup()
+
+
+__all__ = [
+    "EnhancedVADAnalyzer",
+    "Enhancer",
+    "FrontendVADProcessor",
+    "ResettableAICVADAnalyzer",
+    "ResettableVAD",
+    "SileroOnnxVADAnalyzer",
+]
